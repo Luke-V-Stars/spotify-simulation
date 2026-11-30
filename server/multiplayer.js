@@ -1,13 +1,20 @@
 /**
- * The live connection for shared rooms: a WebSocket at /rooms/socket, plus POST /rooms
- * to open a room. Room logic lives in rooms.js; this file handles sockets and abuse.
+ * The network side of shared rooms: a WebSocket at /rooms/socket, POST /rooms to open a
+ * room, and GET /rooms/CODE for what it shows. Room logic lives in rooms.js; this file
+ * handles HTTP, sockets and abuse.
  *
  * Nothing secret travels over this connection. Players are known only by a display
  * name and a random id, and no cookies or Spotify tokens are read here.
  */
 
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { WebSocketServer } from 'ws';
-import { parseClientMessage } from './rooms.js';
+import { hasSession } from './authRoutes.js';
+import { parseClientMessage, ROOM_CODE_PATTERN } from './rooms.js';
+import { sanitizeLibrary } from './sharedLibrary.js';
+
+const gzipAsync = promisify(gzip);
 
 export const ROOM_SOCKET_PATH = '/rooms/socket';
 
@@ -22,13 +29,116 @@ export const CLOSE_CODES = {
 };
 
 const MAX_PAYLOAD_BYTES = 1024;
-const JOIN_TIMEOUT_MS = 10_000;
+/** Generous, because a slow device can still be building the room when its socket opens. */
+const JOIN_TIMEOUT_MS = 30_000;
 const HEARTBEAT_MS = 30_000;
 /** Clients send at most 10 moves a second. Extras are dropped, and a flood ends the connection. */
 const MESSAGES_PER_SECOND = 30;
 const FLOOD_PER_SECOND = 120;
 /** A client this far behind on reading isn't sent more moves until it catches up. */
 const MAX_BUFFERED_BYTES = 256 * 1024;
+
+/** The largest library upload accepted. A library of 30,000 songs is about 12 MB. */
+const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+const ROOM_PATH = /^\/rooms\/([A-Za-z0-9]{6})$/;
+
+/** A failure with a status and a message for the user. */
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req) {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) {
+    throw new RequestError(415, 'The library must be sent as JSON.');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_UPLOAD_BYTES) throw new RequestError(413, 'This library is too large to share.');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new RequestError(400, 'The library could not be read.');
+  }
+}
+
+/**
+ * POST /rooms opens a room. With no body it's the demo room. With {library} it's the
+ * host's own shelves, which needs a Spotify session, so strangers can't fill the
+ * server's memory. The answer's hostKey is the creator's proof of being the host.
+ */
+async function handleCreate(req, res, config, rooms) {
+  // Browsers send Origin on POST. Another site's page can't open rooms on a visitor's behalf.
+  if (req.headers.origin && req.headers.origin !== config.appOrigin) {
+    throw new RequestError(403, 'Rooms can only be opened from this site.');
+  }
+  let library = null;
+  if (Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding']) {
+    const body = await readJson(req);
+    if (body?.library !== undefined) {
+      if (!hasSession(req)) throw new RequestError(401, 'Connect Spotify to share your own room.');
+      const playlists = sanitizeLibrary(body.library);
+      if (!playlists) throw new RequestError(400, "This library can't be shared: it's empty, too large or not a library.");
+      // Stored as the compressed answer guests will be sent: libraries shrink to about a fifth.
+      library = await gzipAsync(JSON.stringify({ kind: 'library', library: playlists }));
+    }
+  }
+  const room = rooms.create({ library });
+  if (!room) throw new RequestError(503, 'Too many rooms are open right now. Try again in a few minutes.');
+  sendJson(res, 201, room);
+}
+
+/** GET /rooms/CODE: what the room shows, so a guest can build it before joining. */
+function handleGet(res, code, rooms) {
+  const room = rooms.get(code.toUpperCase());
+  if (!ROOM_CODE_PATTERN.test(code.toUpperCase()) || !room) {
+    throw new RequestError(404, 'That room has closed, or the link is wrong. Ask for a new invite link.');
+  }
+  if (room.kind === 'demo') {
+    sendJson(res, 200, { kind: 'demo' });
+    return;
+  }
+  // Stored already compressed, as the whole answer. Every browser accepts gzip.
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Encoding': 'gzip',
+    'Content-Length': room.library.length,
+    'Cache-Control': 'no-store',
+  });
+  res.end(room.library);
+}
+
+/**
+ * The HTTP routes for rooms.
+ * @returns route handler resolving to true when it handled the request
+ */
+export function createRoomRoutes(config, rooms) {
+  return async function handleRoomRoute(req, res, url) {
+    const match = ROOM_PATH.exec(url.pathname);
+    const isCreate = req.method === 'POST' && url.pathname === '/rooms';
+    const isGet = req.method === 'GET' && match;
+    if (!isCreate && !isGet) return false;
+    try {
+      if (isCreate) await handleCreate(req, res, config, rooms);
+      else handleGet(res, match[1], rooms);
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error;
+      sendJson(res, error.status, { error: error.message });
+    }
+    return true;
+  };
+}
 
 /** Counts messages per one-second window. */
 function rateLimiter(now = Date.now) {
@@ -116,7 +226,7 @@ function handleConnection(ws, rooms) {
 
     if (!player) {
       if (message.type !== 'join') return ws.close(CLOSE_CODES.badMessage, 'join first');
-      const result = rooms.join(message.room, { name: message.name, pose: message.pose }, send);
+      const result = rooms.join(message.room, { name: message.name, pose: message.pose, hostKey: message.hostKey }, send);
       if (!result.ok) return ws.close(result.reason === 'full' ? CLOSE_CODES.full : CLOSE_CODES.notFound, result.reason);
       player = result.player;
       clearTimeout(joinTimer);

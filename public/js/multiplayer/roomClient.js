@@ -16,12 +16,37 @@ const FINAL_CLOSES = {
   4429: 'The room connection was sending too much, so it was closed. Reload the page to rejoin.',
 };
 
-/** Opens a room on the server, resolving with its code. */
-export async function createRoom(fetchImpl = fetch) {
-  const response = await fetchImpl('/rooms', { method: 'POST' });
+/**
+ * Opens a room on the server: the demo room, or the host's own shelves.
+ * @param {Array<object>|null} library the playlists to share, or null for the demo room
+ * @returns {Promise<{code: string, hostKey: string}>}
+ */
+export async function createRoom(library = null, fetchImpl = fetch) {
+  const response = await fetchImpl(
+    '/rooms',
+    library
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ library }) }
+      : { method: 'POST' },
+  );
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.code) throw new Error(body.error ?? 'The room could not be opened. Try again in a moment.');
-  return body.code;
+  return { code: body.code, hostKey: body.hostKey };
+}
+
+/**
+ * What a room shows, before joining it.
+ * @returns {Promise<{kind: 'demo'} | {kind: 'library', library: Array<object>}>}
+ */
+export async function fetchRoom(code, fetchImpl = fetch) {
+  let response;
+  try {
+    response = await fetchImpl(`/rooms/${encodeURIComponent(code)}`);
+  } catch {
+    throw new Error('The room couldn\'t be reached. Check your connection and reload.');
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error ?? 'The room couldn\'t be opened. Reload to try again.');
+  return body;
 }
 
 export function socketUrl(location = window.location) {
@@ -31,6 +56,7 @@ export function socketUrl(location = window.location) {
 export class RoomClient {
   #code;
   #name;
+  #hostKey;
   #getPose;
   #url;
   #WebSocket;
@@ -39,20 +65,32 @@ export class RoomClient {
   #retries = 0;
   #retryTimer = null;
   #closed = false;
+  #suspended = false;
   #listeners = { welcome: [], joined: [], moved: [], left: [], status: [] };
 
   /**
    * @param {object} options
    * @param {string} options.code
    * @param {string} options.name
+   * @param {string|null} [options.hostKey] given to whoever opened the room
    * @param {() => {x: number, z: number, yaw: number}} options.getPose where this player stands when joining
    * @param {string} [options.url]
    * @param {typeof WebSocket} [options.WebSocketImpl]
    * @param {typeof setTimeout} [options.setTimer]
    */
-  constructor({ code, name, getPose, url = socketUrl(), WebSocketImpl = WebSocket, setTimer = setTimeout }) {
+  constructor({
+    code,
+    name,
+    hostKey = null,
+    getPose,
+    url = socketUrl(),
+    WebSocketImpl = WebSocket,
+    // Wrapped: browsers throw "Illegal invocation" if setTimeout is called as another object's method.
+    setTimer = (callback, ms) => setTimeout(callback, ms),
+  }) {
     this.#code = code;
     this.#name = name;
+    this.#hostKey = hostKey;
     this.#getPose = getPose;
     this.#url = url;
     this.#WebSocket = WebSocketImpl;
@@ -76,7 +114,8 @@ export class RoomClient {
     const socket = new this.#WebSocket(this.#url);
     this.#socket = socket;
     socket.addEventListener('open', () => {
-      socket.send(JSON.stringify({ type: 'join', room: this.#code, name: this.#name, ...this.#getPose() }));
+      const hostKey = this.#hostKey ? { hostKey: this.#hostKey } : {};
+      socket.send(JSON.stringify({ type: 'join', room: this.#code, name: this.#name, ...hostKey, ...this.#getPose() }));
     });
     socket.addEventListener('message', (event) => this.#receive(event.data));
     socket.addEventListener('close', (event) => {
@@ -89,6 +128,28 @@ export class RoomClient {
   sendPose(pose) {
     if (this.#socket?.readyState !== this.#WebSocket.OPEN) return;
     this.#socket.send(JSON.stringify({ type: 'move', ...pose }));
+  }
+
+  /**
+   * Leaves for now, without telling listeners, for when the page is hidden. Browsers can
+   * keep a page you've left alive so Back is instant, and its socket would stay open,
+   * so the others would still see you in the room.
+   */
+  suspend() {
+    if (this.#closed || this.#suspended) return;
+    this.#suspended = true;
+    clearTimeout(this.#retryTimer);
+    const socket = this.#socket;
+    this.#socket = null; // so its close isn't taken for a dropped connection
+    socket?.close(1000);
+  }
+
+  /** Rejoins after suspend(), when the page is shown again. */
+  resume() {
+    if (!this.#suspended) return;
+    this.#suspended = false;
+    this.#retries = 0;
+    this.connect();
   }
 
   /** Leaves the room for good. */

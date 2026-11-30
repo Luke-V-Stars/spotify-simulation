@@ -6,7 +6,7 @@
  * here, because anyone can open a socket and send anything.
  */
 
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 
 /** No 0/O or 1/I/L, so a code read aloud or copied by hand can't be mistyped. */
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -18,6 +18,7 @@ const DEFAULT_NAME = 'Guest';
 /** Rooms are at most 25 m across, so anything much further out is nonsense. */
 const MAX_COORDINATE = 100;
 const MAX_MESSAGE_LENGTH = 512;
+const HOST_KEY_PATTERN = /^[0-9a-f]{48}$/;
 
 /** Avatar colours, handed out in order so everyone in a room looks different. */
 export const PLAYER_COLORS = [
@@ -42,6 +43,11 @@ export function cleanName(value) {
 
 const round = (value) => Math.round(value * 100) / 100;
 
+/** Compares host keys without leaking, through timing, how much of a guess was right. */
+function sameKey(a, b) {
+  return typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
 /** A position and facing, or null if any part is missing or out of range. */
 function readPose({ x, z, yaw }) {
   const valid = [x, z, yaw].every((value) => typeof value === 'number' && Number.isFinite(value));
@@ -52,7 +58,7 @@ function readPose({ x, z, yaw }) {
 
 /**
  * Reads one message from a client, or returns null if it isn't one this server accepts.
- * @returns {{type: 'join', room: string, name: string, pose: object|null} | {type: 'move', pose: object} | null}
+ * @returns {{type: 'join', room: string, name: string, pose: object|null, hostKey: string|null} | {type: 'move', pose: object} | null}
  */
 export function parseClientMessage(text) {
   if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH) return null;
@@ -67,7 +73,8 @@ export function parseClientMessage(text) {
   if (message.type === 'join') {
     const room = typeof message.room === 'string' ? message.room.toUpperCase() : '';
     if (!ROOM_CODE_PATTERN.test(room)) return null;
-    return { type: 'join', room, name: cleanName(message.name), pose: readPose(message) };
+    const hostKey = typeof message.hostKey === 'string' && HOST_KEY_PATTERN.test(message.hostKey) ? message.hostKey : null;
+    return { type: 'join', room, name: cleanName(message.name), pose: readPose(message), hostKey };
   }
   if (message.type === 'move') {
     const pose = readPose(message);
@@ -77,12 +84,13 @@ export function parseClientMessage(text) {
 }
 
 /** What other players are told about someone. Never includes their connection. */
-const describe = ({ id, name, color, pose }) => ({ id, name, color, ...(pose ?? {}) });
+const describe = ({ id, name, color, host, pose }) => ({ id, name, color, ...(host ? { host: true } : {}), ...(pose ?? {}) });
 
 export class RoomRegistry {
-  /** @type {Map<string, {code: string, players: Map<string, object>, expiry: any}>} */
+  /** @type {Map<string, {code: string, hostKey: string, library: Buffer|null, players: Map<string, object>, expiry: any}>} */
   #rooms = new Map();
   #nextPlayer = 1;
+  #libraryBytes = 0;
   #options;
 
   /**
@@ -90,6 +98,7 @@ export class RoomRegistry {
    * @param {number} [options.maxRooms]
    * @param {number} [options.maxPlayersPerRoom]
    * @param {number} [options.emptyRoomTtlMs] how long an empty room waits for someone, such as its host reloading
+   * @param {number} [options.maxLibraryBytes] memory all shared libraries may take together
    * @param {() => string} [options.randomCode]
    * @param {typeof setTimeout} [options.setTimer]
    * @param {typeof clearTimeout} [options.clearTimer]
@@ -99,6 +108,7 @@ export class RoomRegistry {
       maxRooms: 200,
       maxPlayersPerRoom: PLAYER_COLORS.length,
       emptyRoomTtlMs: 10 * 60 * 1000,
+      maxLibraryBytes: 100 * 1024 * 1024,
       randomCode: randomRoomCode,
       setTimer: setTimeout,
       clearTimer: clearTimeout,
@@ -110,16 +120,31 @@ export class RoomRegistry {
     return this.#rooms.size;
   }
 
-  /** Opens a new, empty room. Returns its code, or null if the server has too many open. */
-  create() {
+  /**
+   * Opens a new, empty room: the demo room, or a host's own library.
+   * @param {{library?: Buffer|null}} [options] the library, already checked and compressed
+   * @returns {{code: string, hostKey: string}|null} null if the server has no room for it
+   */
+  create({ library = null } = {}) {
     if (this.#rooms.size >= this.#options.maxRooms) return null;
+    const bytes = library?.length ?? 0;
+    if (this.#libraryBytes + bytes > this.#options.maxLibraryBytes) return null;
     let code;
     do code = this.#options.randomCode();
     while (this.#rooms.has(code));
-    const room = { code, players: new Map(), expiry: null };
+    // Whoever holds this key is the room's host. Only the room's creator is given it.
+    const hostKey = randomBytes(24).toString('hex');
+    const room = { code, hostKey, library, players: new Map(), expiry: null };
     this.#rooms.set(code, room);
+    this.#libraryBytes += bytes;
     this.#closeWhenEmpty(room);
-    return code;
+    return { code, hostKey };
+  }
+
+  /** What a room shows, for guests about to join it, or null if there's no such room. */
+  get(code) {
+    const room = this.#rooms.get(code);
+    return room ? { kind: room.library ? 'library' : 'demo', library: room.library } : null;
   }
 
   /**
@@ -127,7 +152,7 @@ export class RoomRegistry {
    * @param {(message: object) => void} send delivers a message to this player
    * @returns {{ok: true, player: object} | {ok: false, reason: 'not_found'|'full'}}
    */
-  join(code, { name, pose = null }, send) {
+  join(code, { name, pose = null, hostKey = null }, send) {
     const room = this.#rooms.get(code);
     if (!room) return { ok: false, reason: 'not_found' };
     if (room.players.size >= this.#options.maxPlayersPerRoom) return { ok: false, reason: 'full' };
@@ -137,6 +162,7 @@ export class RoomRegistry {
       id: `p${this.#nextPlayer++}`,
       name: cleanName(name),
       color: PLAYER_COLORS.find((color) => !usedColors.has(color)) ?? PLAYER_COLORS[0],
+      host: sameKey(hostKey, room.hostKey),
       pose,
       room,
       send,
@@ -165,7 +191,9 @@ export class RoomRegistry {
 
   #closeWhenEmpty(room) {
     room.expiry = this.#options.setTimer(() => {
-      if (room.players.size === 0) this.#rooms.delete(room.code);
+      if (room.players.size > 0 || this.#rooms.get(room.code) !== room) return;
+      this.#rooms.delete(room.code);
+      this.#libraryBytes -= room.library?.length ?? 0;
     }, this.#options.emptyRoomTtlMs);
     room.expiry?.unref?.(); // never keeps the process alive on its own
   }

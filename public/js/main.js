@@ -9,8 +9,10 @@ import { buildBookshelves, shelfFocusView } from './bookshelves/bookshelfGenerat
 import { layoutBookshelves } from './bookshelves/shelfLayout.js';
 import { planBookshelves } from './bookshelves/shelfPlanner.js';
 import { SongInteractions } from './interactions/songInteractions.js';
-import { roomCodeFrom, SharedRoom } from './multiplayer/sharedRoom.js';
+import { fetchRoom } from './multiplayer/roomClient.js';
+import { hostedRoom, roomCodeFrom, SharedRoom } from './multiplayer/sharedRoom.js';
 import { PlaybackSwitch } from './playback/playbackSwitch.js';
+import { UnavailablePlayback } from './playback/unavailablePlayback.js';
 import { buildRoom } from './scene/room.js';
 import { buildRoomTv } from './scene/roomTv.js';
 import { SceneManager } from './scene/sceneManager.js';
@@ -47,8 +49,11 @@ const welcome = new WelcomeOverlay({
   onDemo: () => window.location.assign('/?demo=1'),
 });
 
-/** Builds the room's contents for a library and connects them to playback and the UI. */
-function openRoom(sceneManager, playlists, playback, { demoMode, onSignOut }) {
+/**
+ * Builds the room's contents for a library and connects them to playback and the UI.
+ * @param {{badge: string|null, signOutLabel: string, drawerTitle: string, onSignOut: () => void}} chrome
+ */
+function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, drawerTitle, onSignOut }) {
   const plannedShelves = planBookshelves(playlists);
   const layout = layoutBookshelves(plannedShelves.length);
   buildRoom(sceneManager.scene, sceneManager.renderer, layout);
@@ -152,11 +157,7 @@ function openRoom(sceneManager, playlists, playback, { demoMode, onSignOut }) {
     onShelfClick: focusShelf,
   });
 
-  const drawer = new ShelfDrawer({
-    demoMode,
-    onSignOut,
-    signOutLabel: demoMode ? 'Exit demo' : 'Sign out',
-  });
+  const drawer = new ShelfDrawer({ onSignOut, signOutLabel, badge, title: drawerTitle });
   drawer.render(shelves, focusShelf);
 
   playback.start();
@@ -199,7 +200,10 @@ function createSpotifyPlayback(api, getToken, { youtubeConfigured }) {
   return playback;
 }
 
-async function startSpotifySession(sceneManager, status) {
+/**
+ * @param {{code: string, hostKey: string}|null} hosting a room this tab opened, to rejoin as host after a reload
+ */
+async function startSpotifySession(sceneManager, status, hosting) {
   const getToken = (options) => auth.getAccessToken(options);
   const api = new SpotifyApiClient(getToken);
 
@@ -212,24 +216,67 @@ async function startSpotifySession(sceneManager, status) {
   const assembled = await fetchAssembledShelves(api, playlists);
 
   // These go first, so Liked Songs is at the far end of the rows, ahead of the playlists.
+  const library = [...assembled.shelves, ...playlists];
   const playback = createSpotifyPlayback(api, getToken, status);
-  openRoom(sceneManager, [...assembled.shelves, ...playlists], playback, {
-    demoMode: false,
+  openRoom(sceneManager, library, playback, {
+    badge: null,
+    signOutLabel: 'Sign out',
+    drawerTitle: 'Your playlists',
     onSignOut: async () => {
       await auth.logout();
       window.location.assign('/');
     },
   });
+  new SharedRoom({ sceneManager, hosting, library, homeUrl: '/' });
   reportUnreadableShelves(playlists, assembled);
 }
 
-/** The demo room, which is also the room every shared room shows for now. */
-function startDemoSession(sceneManager, joinCode) {
+/**
+ * The demo room, explored alone or shared.
+ * @param {{joinCode?: string|null, hosting?: object|null}} [room] a shared room to join or rejoin
+ */
+function startDemoSession(sceneManager, { joinCode = null, hosting = null } = {}) {
   openRoom(sceneManager, createDemoLibrary(), new DemoPlayback(), {
-    demoMode: true,
+    badge: 'Demo: no audio',
+    signOutLabel: 'Exit demo',
+    drawerTitle: 'Your playlists',
     onSignOut: () => window.location.assign('/'),
   });
-  new SharedRoom({ sceneManager, joinCode });
+  new SharedRoom({ sceneManager, joinCode, hosting, homeUrl: '/?demo=1' });
+}
+
+/**
+ * A guest arriving from an invite link: builds the room the server says it shows, the
+ * host's shelves or the demo room, then joins it. Guests need no Spotify account.
+ */
+async function startGuestSession(sceneManager, code) {
+  welcome.showProgress('Opening the room…');
+  const status = await auth.getStatus().catch(() => ({ configured: false, youtubeConfigured: false }));
+  let room;
+  try {
+    room = await fetchRoom(code);
+  } catch (error) {
+    window.history.replaceState(null, '', '/');
+    welcome.showChoices({ canConnect: status.configured });
+    welcome.showMessage(error.message);
+    return;
+  }
+  if (room.kind === 'demo') {
+    startDemoSession(sceneManager, { joinCode: code });
+    return;
+  }
+
+  // A guest's songs play from YouTube on the TV, since the host's Spotify can't play for them.
+  const playback = status.youtubeConfigured
+    ? new YouTubePlayback({ tv: new TvPanel() })
+    : new UnavailablePlayback('Songs can\'t be played in someone else\'s room, because YouTube isn\'t set up on this server.');
+  openRoom(sceneManager, room.library, playback, {
+    badge: 'Guest',
+    signOutLabel: 'Leave room',
+    drawerTitle: 'Shelves in this room',
+    onSignOut: () => window.location.assign('/'),
+  });
+  new SharedRoom({ sceneManager, joinCode: code, homeUrl: '/' });
 }
 
 /** Removes the one-shot auth result from the URL, so a reload doesn't show it again. */
@@ -256,9 +303,20 @@ async function main() {
     return;
   }
 
+  if (params.has('demo')) {
+    startDemoSession(sceneManager);
+    return;
+  }
+
+  // A room link is a guest's invite, unless this tab opened that room and is reloading.
   const joinCode = roomCodeFrom(params);
-  if (params.has('demo') || joinCode) {
-    startDemoSession(sceneManager, joinCode);
+  const hosting = joinCode ? hostedRoom(joinCode) : null;
+  if (joinCode && !hosting) {
+    await startGuestSession(sceneManager, joinCode);
+    return;
+  }
+  if (hosting?.kind === 'demo') {
+    startDemoSession(sceneManager, { hosting });
     return;
   }
 
@@ -272,6 +330,7 @@ async function main() {
   }
 
   if (!status.authenticated) {
+    if (hosting) window.history.replaceState(null, '', '/'); // signed out since opening it
     welcome.showChoices({ canConnect: status.configured });
     if (authError) {
       welcome.showMessage(AUTH_ERROR_MESSAGES[authError] ?? `Spotify sign-in failed (${authError}).`);
@@ -282,7 +341,7 @@ async function main() {
   }
 
   try {
-    await startSpotifySession(sceneManager, status);
+    await startSpotifySession(sceneManager, status, hosting);
   } catch (error) {
     console.error(error);
     welcome.showChoices({ canConnect: status.configured });

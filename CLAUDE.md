@@ -32,6 +32,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
 - **Rendering on demand:** call `sceneManager.invalidate()` after anything visible changes.
 - **Dependency injection:** servers and players take injectable `fetchImpl`, `createPlayer` and similar, so tests never reach Spotify or YouTube.
 - **Error messages** are written for the user, plainly, and never include secrets.
+- **Backslashes in Bash heredocs get mangled** by the tool: `\\` arrives as `\`, so regexes lose escapes and `\b` turns into a backspace character. Write scripts that contain backslashes with the Write tool, using `String.raw` where needed.
 - **Line endings are mixed.** `README.md`, `server/authRoutes.js` and `public/js/main.js` use CRLF. Scripted find-and-replace must handle `\r\n`.
 
 ## Secrets and safety
@@ -50,20 +51,30 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
 - **YouTube Premium can't remove ads** in embedded players for guests. The user dropped that idea.
 - **Spotify Development Mode limits (February 2026):** followed playlists come back without songs, there are 5 allowlisted users, and playback needs Premium for every listener.
 - **Demo mode** (`/?demo=1`) uses an invented library and stays silent, even on YouTube.
+- **Browser-only bugs Node tests can't catch:**
+  - Calling a stored `setTimeout` as a method (`this.#setTimer(...)`) throws "Illegal invocation" in browsers, so wrap it in an arrow function.
+  - Chrome's back/forward cache keeps a left page's WebSocket open, so `SharedRoom` suspends the client on `pagehide` and resumes on `pageshow` when `persisted`.
+- **Join timeout is 30 s:** a busy page, such as SwiftShader building the room, can delay a socket's `open` event by 20 s or more after the server accepts it.
 - **Browser checks:** headless Chrome (`--headless=new --use-angle=swiftshader --enable-unsafe-swiftshader`) with its own `--user-data-dir` in the scratchpad renders the WebGL room. Await every CDP call (an un-awaited `Page.navigate` looked like a bug). Synthetic wheel input to a background tab can stall.
 - **Debugging YouTube playback:** a headless Chrome driven over the DevTools protocol (Node's built-in `WebSocket`) can embed the IFrame API on the app's page and log state and error codes for given video IDs. This is how the error-150 cause was found.
 
 ## Multiplayer (in progress)
 
-The plan has four stages. Stage 1 is done.
+The plan has four stages. Stages 1 and 2 are done.
 
 1. **Shared room (done):**
-   - `server/rooms.js` (RoomRegistry, no network code) and `server/multiplayer.js` (`ws` at `/rooms/socket`, plus `POST /rooms`).
+   - `server/rooms.js` (RoomRegistry, no network code) and `server/multiplayer.js` (`ws` at `/rooms/socket`).
    - Browser side in `public/js/multiplayer/`.
-   - Every shared room is the demo room, whose seeded library gives everyone the same layout.
    - Invite links are `/?room=CODE`.
-   - Only names and poses `{x, z, yaw}` travel. Yaw is `camera.rotation.y`.
-2. **Guests visit the host's real room:** the host sends their library through the server, and `openRoom` builds from it. Don't send Spotify tokens.
+   - Only names and poses `{x, z, yaw}` travel live. Yaw is `camera.rotation.y`.
+2. **Guests visit the host's real room (done):**
+   - `POST /rooms` with `{library}` needs the `sp_refresh` cookie (a presence check only). It returns `{code, hostKey}`.
+   - `server/sharedLibrary.js` rebuilds the library from known fields. It allows only `spotify:track:`/`spotify:local:` URIs and images from `*.scdn.co`/`*.spotifycdn.com`, and caps the size.
+   - The library is stored gzipped as the whole `GET /rooms/CODE` response, against a 100 MB total budget.
+   - Guests (`startGuestSession` in main.js) build the room from it with `openRoom`, so the layout matches the host's. Dropping a host's songs would shift the layout, and avatars with it.
+   - Guests play through YouTube, or `UnavailablePlayback` without a key.
+   - `hostKey` lives in the tab's sessionStorage (`vinyl-room:hosting`), so a reload rejoins as host. It's sent in the join message, and the player list marks `host: true`. Stage 3 should use it for host-only messages.
+   - The demo library's `demo:track:` URIs would be refused. Browser tests that upload it must rewrite them.
 3. **Listen together:** the host sends the song, position, paused flag and time. Guests play it, through YouTube for anyone without Premium, with clock-offset sync, and resync past about 2 s of drift.
 4. **Put it online:** this needs HTTPS and a real domain. Locally the server binds to 127.0.0.1, and the WebSocket only accepts `Origin === config.appOrigin`, so LAN guests are refused too.
 
@@ -82,6 +93,10 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 
 Newest first. Add a line or two for each session that changes something.
 
+- **2026-11-24, stage 2:**
+  - Guests now see the host's real room (shared library, host key, guest session, Leave room).
+  - Checked in headless Chrome. A second run found and fixed "Illegal invocation" on reconnect, sockets left open by the back/forward cache, and a join timeout too short for slow devices.
+  - Tests: 225 passing.
 - **2026-11-24, later:**
   - Multiplayer stage 1: shared demo rooms with avatars, an invite button and a name dialog.
   - Added `ws`, pinned to 8.22.1 rather than the 12-day-old 8.23.0. Prefer releases at least 2 weeks old.

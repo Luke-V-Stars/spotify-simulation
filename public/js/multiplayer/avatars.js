@@ -60,7 +60,7 @@ function nameLabel(name, color) {
   return sprite;
 }
 
-function buildFigure({ name, color }) {
+function buildFigure({ name, color, host }) {
   const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
   const body = new THREE.Mesh(bodyGeometry, material);
   body.position.y = BODY_CENTRE_Y;
@@ -72,7 +72,7 @@ function buildFigure({ name, color }) {
 
   const figure = new THREE.Group();
   figure.name = `player:${name}`;
-  figure.add(body, head, visor, nameLabel(name, color));
+  figure.add(body, head, visor, nameLabel(host ? `${name} · host` : name, color));
   return { figure, material };
 }
 

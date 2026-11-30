@@ -3,7 +3,8 @@
 const NAME_STORAGE_KEY = 'vinyl-room:display-name';
 const byId = (id) => document.getElementById(id);
 
-function savedName() {
+/** The name this browser last used in a room, or an empty string. */
+export function savedName() {
   try {
     return window.localStorage.getItem(NAME_STORAGE_KEY) ?? '';
   } catch {

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { after, before, test } from 'node:test';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import WebSocket from 'ws';
 import { createApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
 import { CLOSE_CODES, ROOM_SOCKET_PATH } from '../server/multiplayer.js';
 import { cleanName, parseClientMessage, PLAYER_COLORS, randomRoomCode, ROOM_CODE_PATTERN, RoomRegistry } from '../server/rooms.js';
+import { sanitizeLibrary } from '../server/sharedLibrary.js';
 import { MatchCache } from '../server/youtubeMatches.js';
 import { easePose, PoseThrottle } from '../public/js/multiplayer/presence.js';
-import { createRoom, RoomClient } from '../public/js/multiplayer/roomClient.js';
+import { createRoom, fetchRoom, RoomClient } from '../public/js/multiplayer/roomClient.js';
 
 // --- Messages and names -------------------------------------------------------------
 
@@ -32,6 +35,7 @@ test('join and move messages are read, and anything else is refused', () => {
     room: 'ABCDEF',
     name: 'Sam',
     pose: { x: 1.23, z: -2, yaw: Math.round(Math.atan2(Math.sin(7), Math.cos(7)) * 100) / 100 },
+    hostKey: null,
   });
   assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'join', room: 'ABCDEF' })).pose, null, 'a pose is optional when joining');
   assert.deepEqual(parseClientMessage('{"type":"move","x":0.5,"z":3,"yaw":-1}'), { type: 'move', pose: { x: 0.5, z: 3, yaw: -1 } });
@@ -81,7 +85,7 @@ const inbox = () => {
 
 test('joining a room tells you who is there, and tells them about you', () => {
   const { registry } = testRegistry();
-  const code = registry.create();
+  const code = registry.create()?.code;
   assert.match(code, ROOM_CODE_PATTERN);
 
   const sam = inbox();
@@ -98,8 +102,8 @@ test('joining a room tells you who is there, and tells them about you', () => {
 
 test('moves reach everyone else in the room, and leaving is announced', () => {
   const { registry } = testRegistry();
-  const code = registry.create();
-  const other = registry.create();
+  const code = registry.create()?.code;
+  const other = registry.create()?.code;
   const sam = inbox();
   const alex = inbox();
   const stranger = inbox();
@@ -121,7 +125,7 @@ test('moves reach everyone else in the room, and leaving is announced', () => {
 
 test('a full room, or one that doesn\'t exist, refuses to let you in', () => {
   const { registry } = testRegistry({ maxPlayersPerRoom: 2 });
-  const code = registry.create();
+  const code = registry.create()?.code;
   registry.join(code, { name: 'A' }, () => {});
   registry.join(code, { name: 'B' }, () => {});
   assert.deepEqual(registry.join(code, { name: 'C' }, () => {}), { ok: false, reason: 'full' });
@@ -130,7 +134,7 @@ test('a full room, or one that doesn\'t exist, refuses to let you in', () => {
 
 test('players get different colours, and a colour is reused once its player leaves', () => {
   const { registry } = testRegistry();
-  const code = registry.create();
+  const code = registry.create()?.code;
   const first = registry.join(code, { name: 'A' }, () => {}).player;
   const second = registry.join(code, { name: 'B' }, () => {}).player;
   assert.notEqual(first.color, second.color);
@@ -140,8 +144,8 @@ test('players get different colours, and a colour is reused once its player leav
 
 test('an empty room closes after a while, unless someone comes back first', () => {
   const { registry, runTimers } = testRegistry();
-  const unused = registry.create();
-  const kept = registry.create();
+  const unused = registry.create()?.code;
+  const kept = registry.create()?.code;
   const player = registry.join(kept, { name: 'Host' }, () => {}).player;
   registry.leave(player);
   registry.join(kept, { name: 'Host again' }, () => {}); // a reload, say
@@ -157,6 +161,99 @@ test('the server stops opening rooms at its limit', () => {
   assert.ok(registry.create());
   assert.ok(registry.create());
   assert.equal(registry.create(), null);
+});
+
+test('a room remembers its library, and only its creator\'s key makes them host', () => {
+  const { registry } = testRegistry();
+  const library = gzipSync('{"kind":"library","library":[]}');
+  const room = registry.create({ library });
+  assert.match(room.hostKey, /^[0-9a-f]{48}$/);
+  assert.deepEqual(registry.get(room.code), { kind: 'library', library });
+  assert.deepEqual(registry.get(registry.create().code), { kind: 'demo', library: null });
+  assert.equal(registry.get('ZZZZZZ'), null);
+
+  const host = inbox();
+  const guest = inbox();
+  registry.join(room.code, { name: 'Host', hostKey: room.hostKey }, host.send);
+  registry.join(room.code, { name: 'Guest', hostKey: 'f'.repeat(48) }, guest.send);
+  assert.equal(guest.last().players[0].host, true);
+  assert.equal(host.last().player.host, undefined, 'a wrong key isn\'t host');
+});
+
+test('shared libraries have a memory budget, which closing rooms gives back', () => {
+  const { registry, runTimers } = testRegistry({ maxLibraryBytes: 100 });
+  assert.ok(registry.create({ library: Buffer.alloc(60) }));
+  assert.equal(registry.create({ library: Buffer.alloc(60) }), null);
+  assert.ok(registry.create(), 'the demo room needs no library');
+  runTimers();
+  assert.ok(registry.create({ library: Buffer.alloc(60) }));
+});
+
+test('join messages carry a host key only when it\'s well-formed', () => {
+  const key = 'a'.repeat(48);
+  assert.equal(parseClientMessage(JSON.stringify({ type: 'join', room: 'ABCDEF', hostKey: key })).hostKey, key);
+  assert.equal(parseClientMessage(JSON.stringify({ type: 'join', room: 'ABCDEF', hostKey: 'nope' })).hostKey, null);
+});
+
+// --- Shared libraries ------------------------------------------------------------------
+
+const song = (overrides = {}) => ({
+  uri: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC',
+  title: 'Song',
+  artists: ['Artist'],
+  album: 'Album',
+  durationMs: 200_000,
+  releaseDate: '1987-07-27',
+  releaseDatePrecision: 'day',
+  artThumbUrl: 'https://i.scdn.co/image/ab67616d00004851',
+  artFullUrl: 'https://i.scdn.co/image/ab67616d0000b273',
+  isLocal: false,
+  ...overrides,
+});
+const shelf = (overrides = {}) => ({ id: 'liked-songs', uri: null, name: 'Liked Songs', status: 'ok', tracks: [song()], ...overrides });
+
+test('a shared library keeps what the room needs, and nothing else', () => {
+  const [result] = sanitizeLibrary([shelf({ secret: 'x', tracks: [song({ token: 'x' })] })]);
+  assert.deepEqual(result, shelf());
+  assert.deepEqual(sanitizeLibrary([shelf({ id: 'abc123', uri: 'spotify:playlist:37i9dQZF1DXcBWIGoYBM5M' })])[0].uri,
+    'spotify:playlist:37i9dQZF1DXcBWIGoYBM5M');
+});
+
+test('covers must come from Spotify, and bad fields fall back rather than fail', () => {
+  const [result] = sanitizeLibrary([
+    shelf({
+      name: 'Mix\u0000\u0007',
+      status: 'hacked',
+      uri: 'javascript:alert(1)',
+      tracks: [
+        song({ artThumbUrl: 'https://tracker.example/pixel.png', artFullUrl: 'http://i.scdn.co/image/x', releaseDate: '<b>', durationMs: -5 }),
+        song({ artThumbUrl: 'https://mosaic.scdn.co/640/ab', artFullUrl: 'https://image-cdn-ak.spotifycdn.com/image/ab' }),
+        song({ uri: 'https://evil.example' }),
+        song({ uri: 'spotify:local:Artist:Album:Title:180', isLocal: false }),
+        'not a song',
+      ],
+    }),
+  ]);
+  assert.equal(result.name, 'Mix');
+  assert.equal(result.status, 'ok');
+  assert.equal(result.uri, null);
+  assert.equal(result.tracks.length, 3, 'songs that aren\'t Spotify songs are left out');
+  assert.equal(result.tracks[0].artThumbUrl, null);
+  assert.equal(result.tracks[0].artFullUrl, null, 'only https');
+  assert.equal(result.tracks[0].releaseDate, null);
+  assert.equal(result.tracks[0].durationMs, 0);
+  assert.equal(result.tracks[1].artThumbUrl, 'https://mosaic.scdn.co/640/ab');
+  assert.equal(result.tracks[2].isLocal, true, 'a local file is known by its URI');
+});
+
+test('a library that isn\'t one, or is too big, is refused', () => {
+  for (const value of [null, {}, [], 'x', [shelf({ id: '../etc' })], [shelf({ tracks: 'x' })], [null]]) {
+    assert.equal(sanitizeLibrary(value), null, JSON.stringify(value)?.slice(0, 40));
+  }
+  assert.equal(sanitizeLibrary([shelf({ tracks: Array.from({ length: 30_001 }, () => song()) })]), null);
+  const longName = sanitizeLibrary([shelf({ name: 'x'.repeat(1000), tracks: [song({ artists: Array(50).fill('A') })] })])[0];
+  assert.equal(longName.name.length, 300);
+  assert.equal(longName.tracks[0].artists.length, 20);
 });
 
 // --- Over a real socket ---------------------------------------------------------------
@@ -263,6 +360,83 @@ test('a client flooding the room is disconnected', async () => {
   await flood.next();
   for (let i = 0; i < 200; i++) flood.send({ type: 'move', x: i / 100, z: 0, yaw: 0 });
   assert.equal(await flood.closed, CLOSE_CODES.tooManyMessages);
+});
+
+const post = (body, headers = {}) =>
+  fetch(`http://127.0.0.1:${TEST_PORT}/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', origin: ORIGIN, ...headers },
+    body: JSON.stringify(body),
+  });
+
+test('sharing your own library needs a Spotify session', async () => {
+  const response = await post({ library: [shelf()] });
+  assert.equal(response.status, 401);
+  assert.match((await response.json()).error, /Connect Spotify/);
+});
+
+test('a host\'s library is checked, stored and sent to guests compressed', async () => {
+  const response = await post({ library: [shelf({ tracks: [song({ extra: 'dropped' })] })] }, { cookie: 'sp_refresh=rt' });
+  assert.equal(response.status, 201);
+  const { code, hostKey } = await response.json();
+  assert.match(hostKey, /^[0-9a-f]{48}$/);
+
+  // node:http, so the raw compressed body can be checked.
+  const raw = await new Promise((resolve, reject) => {
+    request(`http://127.0.0.1:${TEST_PORT}/rooms/${code.toLowerCase()}`, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject).end();
+  });
+  assert.equal(raw.headers['content-encoding'], 'gzip');
+  assert.equal(raw.headers['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(gunzipSync(raw.body)), { kind: 'library', library: [shelf()] });
+
+  const viaFetch = await fetch(`http://127.0.0.1:${TEST_PORT}/rooms/${code}`);
+  assert.deepEqual((await viaFetch.json()).library, [shelf()], 'fetch decompresses it, as browsers do');
+});
+
+test('room requests that are wrong get a reason, not a crash', async () => {
+  assert.equal((await post({ library: 'nope' }, { cookie: 'sp_refresh=rt' })).status, 400);
+  assert.equal((await post({ library: [shelf()] }, { cookie: 'sp_refresh=rt', origin: 'https://evil.example' })).status, 403);
+  const notJson = await fetch(`http://127.0.0.1:${TEST_PORT}/rooms`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'x' });
+  assert.equal(notJson.status, 415);
+  const garbled = await fetch(`http://127.0.0.1:${TEST_PORT}/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' });
+  assert.equal(garbled.status, 400);
+  const missing = await fetch(`http://127.0.0.1:${TEST_PORT}/rooms/ZZZZZZ`);
+  assert.equal(missing.status, 404);
+  assert.match((await missing.json()).error, /closed, or the link is wrong/);
+  const demo = await fetch(`http://127.0.0.1:${TEST_PORT}/rooms`, { method: 'POST' });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${TEST_PORT}/rooms/${(await demo.json()).code}`)).json(), { kind: 'demo' });
+});
+
+test('an oversized upload is refused without reading it all', async () => {
+  const huge = JSON.stringify({ library: [shelf({ name: 'x'.repeat(17 * 1024 * 1024) })] });
+  const response = await fetch(`http://127.0.0.1:${TEST_PORT}/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', cookie: 'sp_refresh=rt' },
+    body: huge,
+  }).catch((error) => error);
+  // The server may answer 413 or close the connection mid-upload; either way, no room.
+  if (response instanceof Response) assert.equal(response.status, 413);
+});
+
+test('the host joins with their key, and guests see who the host is', async () => {
+  const { code, hostKey } = await (await post({ library: [shelf()] }, { cookie: 'sp_refresh=rt' })).json();
+  const host = connect();
+  await host.opened;
+  host.send({ type: 'join', room: code, name: 'Host', hostKey, x: 0, z: 0, yaw: 0 });
+  await host.next();
+  const guest = connect();
+  await guest.opened;
+  guest.send({ type: 'join', room: code, name: 'Guest' });
+  const welcome = await guest.next();
+  assert.equal(welcome.players[0].host, true);
+  assert.equal((await host.next()).player.host, undefined);
+  host.ws.close();
+  guest.ws.close();
+  await Promise.all([host.closed, guest.closed]);
 });
 
 // --- Browser side -----------------------------------------------------------------------
@@ -378,9 +552,69 @@ test('leaving on purpose doesn\'t reconnect', () => {
   assert.deepEqual(statuses, []);
 });
 
+test('leaving the page closes the connection quietly, and coming back rejoins', () => {
+  const { client, timers, statuses, socket } = testClient();
+  let closedWith = null;
+  client.connect();
+  socket().fire('open');
+  socket().fire('message', { data: JSON.stringify({ type: 'welcome', id: 'p1', players: [] }) });
+  const first = socket();
+  first.close = (code) => {
+    closedWith = code;
+  };
+
+  client.suspend();
+  assert.equal(closedWith, 1000, 'the server is told at once, so the others see you leave');
+  first.fire('close', { code: 1000 });
+  assert.equal(timers.length, 0, 'no reconnecting while the page is hidden');
+  assert.deepEqual(statuses, [{ state: 'connected' }], 'and nothing to show the user');
+
+  client.resume();
+  assert.equal(FakeSocket.instances.length, 2);
+  socket().fire('open');
+  assert.equal(socket().sent[0].type, 'join', 'rejoins with a fresh join');
+  client.resume();
+  assert.equal(FakeSocket.instances.length, 2, 'resuming twice opens one socket');
+});
+
 test('opening a room reports the server\'s reason when it can\'t', async () => {
   const full = async () => new Response(JSON.stringify({ error: 'Too many rooms are open right now.' }), { status: 503 });
-  await assert.rejects(createRoom(full), /Too many rooms/);
-  const ok = async () => new Response(JSON.stringify({ code: 'ABCDEF' }), { status: 201 });
-  assert.equal(await createRoom(ok), 'ABCDEF');
+  await assert.rejects(createRoom(null, full), /Too many rooms/);
+  let sent;
+  const ok = async (url, options) => {
+    sent = options;
+    return new Response(JSON.stringify({ code: 'ABCDEF', hostKey: 'k' }), { status: 201 });
+  };
+  assert.deepEqual(await createRoom(null, ok), { code: 'ABCDEF', hostKey: 'k' });
+  assert.equal(sent.body, undefined, 'the demo room sends no library');
+  await createRoom([shelf()], ok);
+  assert.deepEqual(JSON.parse(sent.body), { library: [shelf()] });
+});
+
+test('fetching a room passes on the server\'s reason, or says the server can\'t be reached', async () => {
+  const closed = async () => new Response(JSON.stringify({ error: 'That room has closed.' }), { status: 404 });
+  await assert.rejects(fetchRoom('ABCDEF', closed), /That room has closed/);
+  const offline = async () => {
+    throw new TypeError('fetch failed');
+  };
+  await assert.rejects(fetchRoom('ABCDEF', offline), /couldn't be reached/);
+});
+
+test('the host key goes out with the join, and only when there is one', () => {
+  FakeSocket.instances = [];
+  const client = new RoomClient({
+    code: 'ABCDEF',
+    name: 'Host',
+    hostKey: 'k'.repeat(48),
+    getPose: () => ({ x: 0, z: 0, yaw: 0 }),
+    url: 'ws://test',
+    WebSocketImpl: FakeSocket,
+  });
+  client.connect();
+  FakeSocket.instances[0].fire('open');
+  assert.equal(FakeSocket.instances[0].sent[0].hostKey, 'k'.repeat(48));
+  const { client: guest, socket } = testClient();
+  guest.connect();
+  socket().fire('open');
+  assert.equal('hostKey' in socket().sent[0], false);
 });

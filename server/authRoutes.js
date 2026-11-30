@@ -46,6 +46,11 @@ function parseCookies(header = '') {
   return cookies;
 }
 
+/** Whether the request carries a Spotify session. It isn't checked with Spotify, so it's a cheap gate, not proof. */
+export function hasSession(req) {
+  return Boolean(parseCookies(req.headers.cookie)[REFRESH_COOKIE]);
+}
+
 function sendJson(res, status, body, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -241,7 +246,7 @@ export function createAuthRoutes(config, fetchImpl = fetch) {
         configured: config.configured,
         missing: config.missing,
         youtubeConfigured: config.youtubeConfigured,
-        authenticated: Boolean(parseCookies(req.headers.cookie)[REFRESH_COOKIE]),
+        authenticated: hasSession(req),
       });
     } else if (method === 'GET' && pathname === '/auth/login') {
       handleLogin(req, res, url);

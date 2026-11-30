@@ -11,7 +11,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAuthRoutes } from './authRoutes.js';
 import { requestOrigin } from './config.js';
-import { attachMultiplayer } from './multiplayer.js';
+import { attachMultiplayer, createRoomRoutes } from './multiplayer.js';
 import { RoomRegistry } from './rooms.js';
 import { createYouTubeMatcher, MatchCache, parseMatchQuery, YouTubeMatchError } from './youtubeMatches.js';
 
@@ -106,6 +106,7 @@ export function createApp(
 ) {
   const handleAuthRoute = createAuthRoutes(config, fetchImpl);
   const findVideos = createYouTubeMatcher(config, { cache: matchCache, fetchImpl });
+  const handleRoomRoute = createRoomRoutes(config, rooms);
 
   const server = createServer(async (req, res) => {
     try {
@@ -117,12 +118,7 @@ export function createApp(
         return;
       }
 
-      if (req.method === 'POST' && url.pathname === '/rooms') {
-        const code = rooms.create();
-        if (code) sendJson(res, 201, { code });
-        else sendJson(res, 503, { error: 'Too many rooms are open right now. Try again in a few minutes.' });
-        return;
-      }
+      if (await handleRoomRoute(req, res, url)) return;
 
       if (req.method === 'GET' || req.method === 'HEAD') {
         // Locally, the room runs at localhost rather than 127.0.0.1, where YouTube won't

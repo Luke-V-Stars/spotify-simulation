@@ -14,13 +14,22 @@ export class ShelfDrawer {
   #toggle = byId('shelves-toggle');
   #drawer = byId('shelf-drawer');
 
-  /** @param {{onSignOut: () => void, signOutLabel: string, demoMode: boolean}} options */
-  constructor({ onSignOut, signOutLabel, demoMode }) {
+  /**
+   * @param {object} options
+   * @param {() => void} options.onSignOut
+   * @param {string} options.signOutLabel
+   * @param {string|null} options.badge a note beside the buttons, such as "Guest", or null for none
+   * @param {string} options.title the drawer's heading
+   */
+  constructor({ onSignOut, signOutLabel, badge, title }) {
     this.#toggle.addEventListener('click', () => this.setOpen(this.#drawer.hidden));
     const signOut = byId('sign-out');
     signOut.textContent = signOutLabel;
     signOut.addEventListener('click', onSignOut);
-    byId('mode-badge').hidden = !demoMode;
+    const badgeElement = byId('mode-badge');
+    badgeElement.textContent = badge ?? '';
+    badgeElement.hidden = !badge;
+    byId('drawer-title').textContent = title;
     byId('top-bar').hidden = false;
   }
 
