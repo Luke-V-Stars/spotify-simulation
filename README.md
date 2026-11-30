@@ -61,7 +61,7 @@ The key stays on the server, which searches YouTube for each song. Only the vide
 - **Next and previous** move through the whole playlist, or through the shelf for Liked Songs, Your Top Songs and Suggested For You. At the end of the list, playback stops. A song with no playable video is skipped when the list reaches it, but not when you chose it yourself.
 - **The demo room stays silent:** its songs are invented, so there's nothing to find on YouTube.
 
-## Shared rooms (in progress)
+## Shared rooms
 
 People can walk around the same room together: yours, or the demo room.
 
@@ -69,13 +69,53 @@ People can walk around the same room together: yours, or the demo room.
 2. Anyone who opens the link sees the same room: your shelves, Liked Songs, top songs, suggestions and plaques, laid out exactly as you see them. Guests don't need a Spotify account. They choose a name and join.
 3. Each player appears to the others as a figure in their own colour, with their name above it and a visor showing which way they face. The host's name tag says **host**.
 4. The room button shows the code and how many people are there. Click it to copy the link again.
+5. To play a song for everyone, open its record and click **Play for all**. The host and guests can both do this. It starts the song for everyone in the room, through Spotify for the host if they have Premium and through YouTube on the TV for guests. Everyone is told who chose it. **Play** still plays a song just for you.
+6. While that song plays, the button becomes **Pause for all**, both on the song's record and in the player bar. Anyone can press it to pause the song for everyone, and then **Resume for all** carries on for everyone from the same point.
+
+### Playing together
+
+- **Staying together:** once the song starts on your computer, it moves to where everyone else is if it's more than 2 seconds off. That covers YouTube taking a moment to find and load the video. Resuming lines everyone up again in the same way.
+- **Joining late:** anyone who joins while a shared song is playing starts it at the point the others have reached. Their browser checks the server's clock a few times in the first minute and moves the song if it started in the wrong place, which can happen when a slow connection makes the room take a while to load. If it's paused, they're told so, and it starts for them when someone resumes it.
+- **Your own controls still work.** The plain pause button, skipping, seeking and volume only change what you hear, and the room doesn't undo them. If you pick another song yourself, you stop following the room until the next **Play for all** or **Resume for all**, which bring you back in. When the shared song ends, each person carries on through that shelf on their own player.
+- **Two people pressing at once:** only the first press counts, so the song isn't paused and then immediately resumed.
+- **Spotify and YouTube can differ slightly.** A video's intro or edit can be a few seconds different from the Spotify recording, so the two can't line up exactly.
+- **Limits:** each person can play, pause or resume for everyone at most once a second. Local files can't be played for everyone. A guest who can't hear anything, such as on a server with no YouTube key, can still pick songs for the others.
 
 - **What guests see:** everything on your shelves. The dialog says so before a room opens. They don't see your Spotify account, email or sign-in. Only someone signed in to Spotify can share a library.
 - **What guests hear:** songs they play come from YouTube on the TV, if the server has a YouTube key, because your Spotify can't play for them. Their searches count toward the same daily YouTube limit. Without a key, guests can look around but not play.
 - **Checks on the shared library:** the server rebuilds it from known fields only, limits its size, and keeps only cover images from Spotify's own image servers, so a room can't make guests' browsers load other sites.
 - **Rooms:** codes are 6 random characters, without look-alikes such as 0 and O. A room holds up to 12 people. It closes 10 minutes after the last person leaves, so a reload rejoins it. A host who reloads stays the host.
-- **What's shared live:** only each player's chosen name and where they stand.
-- **Not yet:** friends on other computers can't join, because the server only listens on this computer until it's put online. Music doesn't play in sync for everyone yet. Those are the next stages.
+- **What's shared live:** each player's chosen name, where they stand, and the song shared with everyone: whether it's playing or paused, and where. A song is sent as its shelf, its place on the shelf and its Spotify ID, which every player already has.
+
+## Inviting friends on other computers
+
+The room runs on your computer. `npm run share` gives it a temporary public address through a free [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/), so friends anywhere can join. You don't need a Cloudflare account or a domain.
+
+**One-time setup:** install cloudflared. On Windows, run this, then open a new terminal:
+
+```sh
+winget install --id Cloudflare.cloudflared
+```
+
+On other systems, use [Cloudflare's downloads page](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
+
+**Each time you play together:**
+
+1. Stop `npm start` if it's running, and run `npm run share` instead. After a few seconds it prints an address such as `https://quiet-river-1234.trycloudflare.com`.
+2. Open your room at <http://localhost:8888> as usual, and sign in to Spotify if you haven't already.
+3. Click **Invite friends** and open a room. The link that's copied uses the public address. Send it to your friends.
+4. Friends open the link, choose a name and join. They don't need Spotify. Songs play for them from YouTube on the TV.
+5. Press Ctrl+C in the terminal to go offline. Rooms close and the address stops working.
+
+How it works:
+
+- **The address is new each time** you run `npm run share`. Old links stop working when you stop it, so send a fresh invite each session.
+- **Your computer must stay on**, with `npm run share` running, for as long as people are in the room.
+- **Spotify sign-in only works on your computer.** Visitors through the tunnel can't sign in (Spotify always returns to `127.0.0.1`, which on their computer is their own machine) and can't share a library. They can join your room, or look around the demo room.
+- **Limits for visitors:** to stop a leaked link from using up your server, each visitor can look up 40 songs on YouTube and open 5 demo rooms every 10 minutes. You're never limited. Lookups for songs already in the match cache don't spend your YouTube quota.
+- **Nothing on your computer is opened to the network.** cloudflared connects out to Cloudflare, and the server itself still only listens on `127.0.0.1`. Only the room's own pages and routes can be reached through the tunnel.
+- **A fixed address:** if you set up your own named Cloudflare Tunnel on a domain, put its address in `.env` as `PUBLIC_URL=https://…` and use `npm start`. Invite links will use it.
+- **Without `npm run share`**, Invite friends copies a `localhost` link, which only works on your computer. The message says so.
 
 ## Controls
 
@@ -124,14 +164,17 @@ server/                  Node server with no framework
   rooms.js               Shared rooms: codes, who's in each, and checking every message
   multiplayer.js         Shared rooms over the network: opening and fetching rooms, and the WebSocket, with origin, size and rate limits
   sharedLibrary.js       Checks a library a host shares before any guest sees it
+  remote.js              Rules for visitors through the tunnel: who they are, allowed origins, rate limits
+  tunnel.js              npm run share: starts a Cloudflare quick tunnel and finds its public address
   app.js                 Routes and static files
+  index.js               Entry point: loads .env, listens, and opens the tunnel with --share
 public/js/
   main.js                Connects all the modules below
   auth/                  Browser side of authentication
   spotify/               Web API client, library loading, Playback SDK, demo mode
   youtube/               YouTube's player, asking the server for matches, playing through a list
   playback/              Switching between Spotify and YouTube
-  multiplayer/           Shared rooms: the live connection, other players' figures, sending your position
+  multiplayer/           Shared rooms: the live connection, other players' figures, sending your position, playing, pausing and resuming songs for everyone
   scene/                 Renderer, camera, walking controls, the room, the wall TV, painted textures, softened-box woodwork, texture arrays
   bookshelves/           Which shelves exist, the room's size, where they stand, their meshes
   vinyl/                 Instanced sleeves and discs, shader, album art streaming, glow, wall plaques
@@ -168,4 +211,4 @@ The room is designed so that cost grows slowly with library size:
 npm test
 ```
 
-These cover shelf planning and layout, shelf geometry and softened boxes, walking and collisions, picking, Spotify response handling and retries, library error messages, player position and seeking, YouTube matching, quota errors and the match cache with YouTube mocked, the YouTube player and switching between services, the OAuth routes and the handover to `localhost` with Spotify mocked, static file safety, and shared rooms: checking shared libraries, host keys, joining, moving, leaving, refusing bad messages, other sites and floods over a real socket, and the browser's reconnecting and smoothing. No credentials or network access are needed.
+These cover shelf planning and layout, shelf geometry and softened boxes, walking and collisions, picking, Spotify response handling and retries, library error messages, player position and seeking, YouTube matching, quota errors and the match cache with YouTube mocked, the YouTube player and switching between services, the OAuth routes and the handover to `localhost` with Spotify mocked, static file safety, and shared rooms: checking shared libraries, host keys, joining, moving, leaving, playing, pausing and resuming songs for everyone and catching up, refusing bad messages, other sites and floods over a real socket, and the browser's reconnecting and smoothing, and sharing: what tunnel visitors may and may not do, their rate limits, and starting the tunnel with cloudflared faked. No credentials or network access are needed.

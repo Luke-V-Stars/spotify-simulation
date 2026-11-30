@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server/index.js",
+    "share": "node server/index.js --share",
     "test": "node --test \"tests/*.test.js\""
   },
   "dependencies": {

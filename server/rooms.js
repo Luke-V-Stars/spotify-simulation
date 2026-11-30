@@ -17,8 +17,16 @@ const MAX_NAME_LENGTH = 24;
 const DEFAULT_NAME = 'Guest';
 /** Rooms are at most 25 m across, so anything much further out is nonsense. */
 const MAX_COORDINATE = 100;
-const MAX_MESSAGE_LENGTH = 512;
+/** Room for a play message naming a long local-file URI. The socket itself caps messages at 1 KB. */
+const MAX_MESSAGE_LENGTH = 768;
 const HOST_KEY_PATTERN = /^[0-9a-f]{48}$/;
+/** Shelf ids and song URIs as shared libraries (sharedLibrary.js) and the demo room have them. */
+const SHELF_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const SONG_URI = /^(?:spotify:track:[A-Za-z0-9]{1,64}|spotify:local:\S{1,400}|demo:track:\d{1,4}:\d{1,5})$/;
+const MAX_SLOT = 30_000;
+/** How soon one player can play, pause or resume for everyone again, so a room can't be spammed. */
+export const PLAY_COOLDOWN_MS = 1000;
+const MAX_SONG_ID = 2 ** 31;
 
 /** Avatar colours, handed out in order so everyone in a room looks different. */
 export const PLAYER_COLORS = [
@@ -58,7 +66,7 @@ function readPose({ x, z, yaw }) {
 
 /**
  * Reads one message from a client, or returns null if it isn't one this server accepts.
- * @returns {{type: 'join', room: string, name: string, pose: object|null, hostKey: string|null} | {type: 'move', pose: object} | null}
+ * @returns {{type: 'join', room: string, name: string, pose: object|null, hostKey: string|null} | {type: 'move', pose: object} | {type: 'play', song: {shelf: string, slot: number, uri: string}} | {type: 'pause'|'resume', id: number} | null}
  */
 export function parseClientMessage(text) {
   if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH) return null;
@@ -80,6 +88,21 @@ export function parseClientMessage(text) {
     const pose = readPose(message);
     return pose ? { type: 'move', pose } : null;
   }
+  if (message.type === 'play') {
+    // A record in the room: its shelf, its place on the shelf, and the song, to check it's the same one.
+    const { shelf, slot, uri } = message;
+    const valid =
+      typeof shelf === 'string' && SHELF_ID.test(shelf) &&
+      Number.isInteger(slot) && slot >= 0 && slot < MAX_SLOT &&
+      typeof uri === 'string' && SONG_URI.test(uri);
+    return valid ? { type: 'play', song: { shelf, slot, uri } } : null;
+  }
+  if (message.type === 'pause' || message.type === 'resume') {
+    // Names the shared song it's meant for, so a click on a song that's since changed does nothing.
+    const { id } = message;
+    return Number.isInteger(id) && id > 0 && id < MAX_SONG_ID ? { type: message.type, id } : null;
+  }
+  if (message.type === 'time') return { type: 'time' };
   return null;
 }
 
@@ -87,7 +110,7 @@ export function parseClientMessage(text) {
 const describe = ({ id, name, color, host, pose }) => ({ id, name, color, ...(host ? { host: true } : {}), ...(pose ?? {}) });
 
 export class RoomRegistry {
-  /** @type {Map<string, {code: string, hostKey: string, library: Buffer|null, players: Map<string, object>, expiry: any}>} */
+  /** @type {Map<string, {code: string, hostKey: string, library: Buffer|null, players: Map<string, object>, song: object|null, songCount: number, expiry: any}>} */
   #rooms = new Map();
   #nextPlayer = 1;
   #libraryBytes = 0;
@@ -102,6 +125,7 @@ export class RoomRegistry {
    * @param {() => string} [options.randomCode]
    * @param {typeof setTimeout} [options.setTimer]
    * @param {typeof clearTimeout} [options.clearTimer]
+   * @param {() => number} [options.now] the server's clock, which players set theirs by
    */
   constructor(options = {}) {
     this.#options = {
@@ -112,6 +136,7 @@ export class RoomRegistry {
       randomCode: randomRoomCode,
       setTimer: setTimeout,
       clearTimer: clearTimeout,
+      now: Date.now,
       ...options,
     };
   }
@@ -134,7 +159,7 @@ export class RoomRegistry {
     while (this.#rooms.has(code));
     // Whoever holds this key is the room's host. Only the room's creator is given it.
     const hostKey = randomBytes(24).toString('hex');
-    const room = { code, hostKey, library, players: new Map(), expiry: null };
+    const room = { code, hostKey, library, players: new Map(), song: null, songCount: 0, expiry: null };
     this.#rooms.set(code, room);
     this.#libraryBytes += bytes;
     this.#closeWhenEmpty(room);
@@ -166,11 +191,21 @@ export class RoomRegistry {
       pose,
       room,
       send,
+      lastSongAt: -Infinity,
     };
     this.#options.clearTimer(room.expiry);
     room.expiry = null;
 
-    send({ type: 'welcome', id: player.id, room: code, players: [...room.players.values()].map(describe) });
+    // `now` sets the player's clock by the server's. The song shared with everyone, if
+    // there is one, lets them join in partway through.
+    send({
+      type: 'welcome',
+      id: player.id,
+      room: code,
+      now: this.#options.now(),
+      players: [...room.players.values()].map(describe),
+      ...(room.song ? { song: room.song } : {}),
+    });
     this.#broadcast(room, { type: 'joined', player: describe(player) });
     room.players.set(player.id, player);
     return { ok: true, player };
@@ -180,6 +215,65 @@ export class RoomRegistry {
     if (!player.room.players.has(player.id)) return;
     player.pose = pose;
     this.#broadcast(player.room, { type: 'moved', id: player.id, ...pose }, player);
+  }
+
+  /**
+   * Starts a song for everyone in the room, the one who chose it included, so every
+   * player starts it the same way. The server can't read the library, so each player
+   * checks the song is in their room.
+   *
+   * The shared song is a timeline: while playing, it's `now - at` into the song, by the
+   * server's clock. Pausing freezes it at `positionMs`, and resuming moves `at` so it
+   * carries on from there.
+   */
+  play(player, { shelf, slot, uri }) {
+    if (!this.#mayChangeSong(player)) return;
+    const { room } = player;
+    room.songCount++;
+    room.song = { id: room.songCount, shelf, slot, uri, by: player.id, name: player.name, at: this.#options.now(), paused: false, positionMs: 0 };
+    this.#announceSong(player, 'play');
+  }
+
+  /** Pauses the shared song for everyone. `id` must be the song playing now. */
+  pause(player, id) {
+    const song = player.room.song;
+    if (!song || song.id !== id || song.paused || !this.#mayChangeSong(player)) return;
+    song.positionMs = this.#options.now() - song.at;
+    song.paused = true;
+    this.#announceSong(player, 'pause');
+  }
+
+  /** Resumes the shared song for everyone, from where it was paused. */
+  resume(player, id) {
+    const song = player.room.song;
+    if (!song || song.id !== id || !song.paused || !this.#mayChangeSong(player)) return;
+    song.at = this.#options.now() - song.positionMs;
+    song.paused = false;
+    this.#announceSong(player, 'resume');
+  }
+
+  /**
+   * Tells one player the server's time. The welcome's time can reach a page late, such
+   * as while it's still building the room, so players ask again to set their clocks closer.
+   */
+  time(player) {
+    if (!player.room.players.has(player.id)) return;
+    player.send({ type: 'time', now: this.#options.now() });
+  }
+
+  /** Whether a player in the room may change the shared song now, which also starts their cooldown. */
+  #mayChangeSong(player) {
+    if (!player.room.players.has(player.id)) return false;
+    const now = this.#options.now();
+    if (now - player.lastSongAt < PLAY_COOLDOWN_MS) return false;
+    player.lastSongAt = now;
+    return true;
+  }
+
+  /** Tells everyone, the player who did it included, what happened to the shared song and its state now. */
+  #announceSong(player, action) {
+    // `now` lets players keep their clocks set by the server's (see ServerClock).
+    this.#broadcast(player.room, { type: 'song', action, by: player.id, name: player.name, now: this.#options.now(), song: { ...player.room.song } });
   }
 
   leave(player) {

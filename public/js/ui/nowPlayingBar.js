@@ -22,6 +22,7 @@ export class NowPlayingBar {
   #toggle = byId('now-toggle');
   #seek = byId('now-seek');
   #elapsed = byId('now-elapsed');
+  #forAll = byId('now-for-all');
   #onSeek;
   /** @type {import('../spotify/playbackService.js').PlaybackState|null} */
   #state = null;
@@ -29,9 +30,13 @@ export class NowPlayingBar {
   /** True while the slider is held, so the moving song doesn't pull it from under the pointer. */
   #scrubbing = false;
 
-  /** @param {{onToggle: () => void, onNext: () => void, onPrevious: () => void, onSeek: (ms: number) => void, onVolume: (v: number) => void}} handlers */
-  constructor({ onToggle, onNext, onPrevious, onSeek, onVolume }) {
+  /**
+   * @param {{onToggle: () => void, onNext: () => void, onPrevious: () => void, onSeek: (ms: number) => void, onVolume: (v: number) => void, onForAll?: () => void}} handlers
+   *   onForAll pauses or resumes the song shared with everyone in the room
+   */
+  constructor({ onToggle, onNext, onPrevious, onSeek, onVolume, onForAll = () => {} }) {
     this.#onSeek = onSeek;
+    this.#forAll.addEventListener('click', onForAll);
     this.#toggle.addEventListener('click', onToggle);
     byId('now-next').addEventListener('click', onNext);
     byId('now-previous').addEventListener('click', onPrevious);
@@ -76,6 +81,12 @@ export class NowPlayingBar {
     this.#seek.max = state.durationMs;
     byId('now-total').textContent = formatDuration(state.durationMs);
     this.#renderPosition();
+  }
+
+  /** Shows "Pause for all" or "Resume for all" while a song shared with the room is playing here, or hides it with null. */
+  setForAll(label) {
+    this.#forAll.hidden = label === null;
+    if (label !== null) this.#forAll.textContent = label;
   }
 
   #currentPosition() {

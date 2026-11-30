@@ -244,7 +244,7 @@ test('logout requires POST and clears the cookie', async () => {
 
 test('status never reveals secrets', async () => {
   const text = await (await get('/auth/status')).text();
-  assert.deepEqual(JSON.parse(text), { configured: true, missing: [], youtubeConfigured: true, authenticated: false });
+  assert.deepEqual(JSON.parse(text), { configured: true, missing: [], youtubeConfigured: true, authenticated: false, remote: false, publicOrigin: null });
   assert.ok(!text.includes(SECRET));
   assert.ok(!text.includes(YOUTUBE_KEY));
 });

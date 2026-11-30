@@ -10,6 +10,7 @@ Context for Claude Code sessions in this repository. It's read automatically at 
 
 ```sh
 npm start   # server at http://localhost:8888 (sign-in goes through 127.0.0.1:8888)
+npm run share  # the same, plus a Cloudflare quick tunnel so friends elsewhere can join (needs cloudflared)
 npm test    # node --test "tests/*.test.js"; needs no credentials or network
 ```
 
@@ -22,9 +23,10 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - `authRoutes.js` runs Spotify OAuth and is the only code that uses the client secret.
   - `youtubeMatches.js` runs YouTube search and the match cache, and is the only code that uses the YouTube key.
   - `app.js` holds the routes and static files.
+  - `remote.js` holds the rules for tunnel visitors, and `tunnel.js` starts cloudflared for `npm run share`.
 - `public/js/main.js` is the composition root. Modules only know each other through the interfaces passed in there.
 - `public/js/{auth,spotify,youtube,playback,scene,bookshelves,vinyl,interactions,ui}/` contain the feature modules.
-- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`.
+- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`.
 
 ## Conventions
 
@@ -58,9 +60,9 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
 - **Browser checks:** headless Chrome (`--headless=new --use-angle=swiftshader --enable-unsafe-swiftshader`) with its own `--user-data-dir` in the scratchpad renders the WebGL room. Await every CDP call (an un-awaited `Page.navigate` looked like a bug). Synthetic wheel input to a background tab can stall.
 - **Debugging YouTube playback:** a headless Chrome driven over the DevTools protocol (Node's built-in `WebSocket`) can embed the IFrame API on the app's page and log state and error codes for given video IDs. This is how the error-150 cause was found.
 
-## Multiplayer (in progress)
+## Multiplayer
 
-The plan has four stages. Stages 1 and 2 are done.
+The plan had four stages. All four are built and were tested through a real Cloudflare tunnel.
 
 1. **Shared room (done):**
    - `server/rooms.js` (RoomRegistry, no network code) and `server/multiplayer.js` (`ws` at `/rooms/socket`).
@@ -75,8 +77,43 @@ The plan has four stages. Stages 1 and 2 are done.
    - Guests play through YouTube, or `UnavailablePlayback` without a key.
    - `hostKey` lives in the tab's sessionStorage (`vinyl-room:hosting`), so a reload rejoins as host. It's sent in the join message, and the player list marks `host: true`. Stage 3 should use it for host-only messages.
    - The demo library's `demo:track:` URIs would be refused. Browser tests that upload it must rewrite them.
-3. **Listen together:** the host sends the song, position, paused flag and time. Guests play it, through YouTube for anyone without Premium, with clock-offset sync, and resync past about 2 s of drift.
-4. **Put it online:** this needs HTTPS and a real domain. Locally the server binds to 127.0.0.1, and the WebSocket only accepts `Origin === config.appOrigin`, so LAN guests are refused too.
+3. **Listen together (done: Play, Pause and Resume for all):**
+   - The user chose to let **anyone** (host or guest) control the shared song, not only the host. Plain **Play** and the plain pause button stay personal.
+   - **UI:**
+     - In the song panel, the **Play for all** button turns into **Pause for all** or **Resume for all** when the open record's URI is the shared song's.
+     - The player bar has `#now-for-all`, shown while you're listening to the shared song.
+     - Both buttons show only while connected to a room.
+   - **Client → server:** `{type:'play', shelf, slot, uri}`, or `{type:'pause'|'resume', id}`.
+     - `slot` is the record's index on its shelf (`record.slot`).
+     - The server can't read the gzipped library, so it only checks the shape (`SONG_URI` also allows `demo:track:`).
+     - There's a 1 s cooldown per player for any of the three (`PLAY_COOLDOWN_MS`).
+     - A pause or resume must name the current song's `id` and the right state, so a stale click or a double click from two people does nothing.
+   - **Server state:** `room.song = {id, shelf, slot, uri, by, name, at, paused, positionMs}`, a timeline. While playing, the position is `now - at`. Pausing freezes `positionMs`. Resuming sets `at = now - positionMs`. The server broadcasts `{type:'song', action, by, name, now, song}` to everyone, the actor included. `welcome` carries `now` and `song`.
+   - **Browser, `multiplayer/listenTogether.js`:**
+     - `ServerClock` keeps the **largest** sample of server-minus-local time. A message read late (a busy page) only makes the server look behind, so the max is the best estimate. Measuring only from `welcome` caused a real 5 s mismatch in browser checks.
+     - A latecomer hears no server times after `welcome`, which a page still building the room can read seconds late (9 s through the tunnel). So `SharedRoom` sends `{type:'time'}` at `CLOCK_CHECKS_MS` (1 to 60 s) after each welcome, and the server answers only that player with `{type:'time', now}`. A correction of over 250 ms calls `music.realign()`, which re-runs the line-up check. `followRoom` brings `playbackState.positionMs` up to now first, since playback states are snapshots.
+     - `SharedSong.check(state)` returns pause, resume or seek. The pending pause or resume is one-shot. `touched()` (local toggle) clears it, and `leave()` (picked another song, next or previous) stops following until the next shared play or resume.
+     - It lines up (seeks) once per start or resume, when more than 2 s off.
+   - **Wiring:**
+     - `openRoom` in main.js returns `{music}` (`setShared`, `onRequest`, `song(action, song, details)`, `realign`).
+     - `SharedRoom` dedupes by song `id` after a reconnect, and sends a quiet `'sync'` if the song was paused or resumed meanwhile.
+     - Resuming a song that isn't loaded here (for example, joined while paused) calls `playTrack`, then lines up.
+   - Possible next step: a shared queue, or shared skip.
+   - Client messages can be up to 768 characters (`MAX_MESSAGE_LENGTH`), to fit long local-file URIs. The socket's 1 KB cap is unchanged.
+4. **Put it online (done: `npm run share`):**
+   - **The user's choice (2026-11-30):** host on their own PC with a Cloudflare **quick tunnel**, not Render, Fly.io or a bought domain. It's free and needs no account or domain. The `*.trycloudflare.com` address changes on every run.
+   - **Sign-in stays local.** The host uses `http://localhost:8888` and signs in through 127.0.0.1 as before, so the Spotify dashboard needs no change. Only guests use the tunnel.
+   - `server/tunnel.js` spawns `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:PORT`. It's 127.0.0.1 because the server binds IPv4 only. It reads the URL from the log and announces it after "Registered tunnel connection", or after 20 s regardless. `index.js --share` then sets `config.publicOrigin` at runtime, which is why config stays mutable and consumers read it per request. ENOENT prints the winget install command.
+   - **Tunnel visitors** are detected by the `CF-Connecting-IP` header, or by Host matching `publicOrigin`, and only when `config.isLocal` (`server/remote.js`).
+     - They can't use `/auth/*` except `status` (`login` redirects to `/?auth_error=remote_sign_in`, everything else is 403).
+     - They can't upload a library.
+     - Per IP: 5 demo rooms and 40 `/youtube/match` calls every 10 minutes.
+     - The 127.0.0.1 → localhost redirect is skipped for them.
+   - **Origins:** the WebSocket and `POST /rooms` accept `appOrigin` or `publicOrigin` (`isAllowedOrigin`).
+   - **Browser:** `/auth/status` gains `remote` and `publicOrigin`. Invite links use `publicOrigin` (the `inviteOrigin` option on `SharedRoom`). Without it, the toast says a localhost link only works on this computer. Remote visitors see Connect disabled, with an explanation.
+   - `PUBLIC_URL` in `.env` can set a fixed address, for example a named tunnel.
+   - Static pages send `Content-Security-Policy: frame-ancestors 'none'`.
+   - **A hosted deployment** (non-loopback redirect URI) still works as before. It skips the remote rules.
 
 Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more than 120 a second disconnects), and empty rooms close after 10 minutes.
 
@@ -92,6 +129,23 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-11-30, live tunnel test:**
+  - cloudflared was already installed (`C:Program Files (x86)cloudflared`, on the system PATH, but not on PATH in shells opened before it). Ran `--share` on 8899: the host in a local tab, the guest and latecomer joining through the `trycloudflare.com` address. Remote status, sign-in refusal, CSP, the public invite link, Play for all and Pause for all all worked.
+  - Found and fixed: the latecomer ran 9 s behind, because its clock came only from a `welcome` read late. Added the `time` request (see stage 3). After that, the rerun had everyone on the same second. The script is `tunnel-check.mjs` in that session's scratchpad.
+  - Tests: 257 passing.
+- **2026-11-30, stage 4 (sharing online):**
+  - Built `npm run share` (Cloudflare quick tunnel), the tunnel-visitor rules and rate limits, public invite links, and `PUBLIC_URL`.
+  - cloudflared wasn't installed yet, so the tunnel was tested with a faked process. `--share` without cloudflared was checked by hand: it prints install help and keeps serving locally.
+  - Tests: 252 passing.
+- **2026-11-30, Pause and Resume for all:**
+  - Added a shared pause and resume (see stage 3) and moved the shared song to a server-side timeline.
+  - Browser check: three headless Chrome tabs, paused from the host's player bar, a latecomer joining while paused, then a resume from the guest's song panel. Everyone landed on the same second, in two runs. The script is `pause-for-all-check.mjs` in that session's scratchpad. CDP clicks need `Page.bringToFront` first, or they can stall in a background tab.
+  - Tests: 237 passing.
+- **2026-11-30, Play for all:**
+  - Anyone in a shared room can start a song for everyone, with clock sync and catch-up for late joiners (see stage 3 above).
+  - Checked with three headless Chrome tabs in a demo room: guest → host worked, and a latecomer landed on the same second as the host. The checker script is `play-for-all-check.mjs` in that session's scratchpad.
+  - Tests: 233 passing.
 
 - **2026-11-24, stage 2:**
   - Guests now see the host's real room (shared library, host key, guest session, Leave room).

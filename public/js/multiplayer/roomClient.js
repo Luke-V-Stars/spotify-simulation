@@ -66,7 +66,7 @@ export class RoomClient {
   #retryTimer = null;
   #closed = false;
   #suspended = false;
-  #listeners = { welcome: [], joined: [], moved: [], left: [], status: [] };
+  #listeners = { welcome: [], joined: [], moved: [], left: [], song: [], time: [], status: [] };
 
   /**
    * @param {object} options
@@ -102,7 +102,9 @@ export class RoomClient {
   }
 
   /**
-   * welcome({id, players}), joined(player), moved({id, x, z, yaw}), left({id}),
+   * welcome({id, now, players, song?}), joined(player), moved({id, x, z, yaw}), left({id}),
+   * song({action, by, name, now, song}), the song shared with everyone was played, paused or resumed,
+   * time({now}), the server's time, after requestTime(),
    * status({state: 'connected'|'reconnecting'|'closed', message?})
    */
   on(event, callback) {
@@ -128,6 +130,27 @@ export class RoomClient {
   sendPose(pose) {
     if (this.#socket?.readyState !== this.#WebSocket.OPEN) return;
     this.#socket.send(JSON.stringify({ type: 'move', ...pose }));
+  }
+
+  /**
+   * Asks the server to play, pause or resume a song for everyone in the room, this player included.
+   * @param {{type: 'play', shelf: string, slot: number, uri: string} | {type: 'pause'|'resume', id: number}} request
+   * @returns {boolean} false when not connected, so nothing was sent
+   */
+  sendSong(request) {
+    if (this.#socket?.readyState !== this.#WebSocket.OPEN) return false;
+    const message =
+      request.type === 'play'
+        ? { type: 'play', shelf: request.shelf, slot: request.slot, uri: request.uri }
+        : { type: request.type, id: request.id };
+    this.#socket.send(JSON.stringify(message));
+    return true;
+  }
+
+  /** Asks the server its time, which comes back as a `time` event. Does nothing when not connected. */
+  requestTime() {
+    if (this.#socket?.readyState !== this.#WebSocket.OPEN) return;
+    this.#socket.send(JSON.stringify({ type: 'time' }));
   }
 
   /**
@@ -174,6 +197,8 @@ export class RoomClient {
     } else if (message.type === 'joined') {
       this.#emit('joined', message.player);
     } else if (message.type === 'moved' || message.type === 'left') {
+      this.#emit(message.type, message);
+    } else if (message.type === 'song' || message.type === 'time') {
       this.#emit(message.type, message);
     }
   }

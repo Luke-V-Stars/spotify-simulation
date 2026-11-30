@@ -12,11 +12,14 @@ import { fileURLToPath } from 'node:url';
 import { createAuthRoutes } from './authRoutes.js';
 import { requestOrigin } from './config.js';
 import { attachMultiplayer, createRoomRoutes } from './multiplayer.js';
+import { createRateLimiter, isRemote, remoteAddress } from './remote.js';
 import { RoomRegistry } from './rooms.js';
 import { createYouTubeMatcher, MatchCache, parseMatchQuery, YouTubeMatchError } from './youtubeMatches.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MATCH_CACHE_PATH = join(ROOT, 'data', 'youtube-matches.json');
+/** Songs a visitor from another computer can look up: plenty for listening, too few to use up the day's searches. */
+const REMOTE_MATCHES = { limit: 40, windowMs: 10 * 60 * 1000 };
 
 /** URL prefix to directory. Only these directories are ever exposed. */
 const STATIC_MOUNTS = [
@@ -68,6 +71,8 @@ async function serveStatic(req, res, pathname) {
     // YouTube's embedded player requires a Referer naming the site it's on, and refuses to
     // play without one. This policy sends other sites only the origin, never the full URL.
     'Referrer-Policy': 'strict-origin-when-cross-origin',
+    // Other sites can't show the room inside a frame and trick people into clicking it.
+    'Content-Security-Policy': "frame-ancestors 'none'",
   });
   if (req.method === 'HEAD') res.end();
   else createReadStream(filePath).pipe(res);
@@ -97,16 +102,17 @@ async function handleYouTubeMatch(res, url, findVideos) {
 /**
  * @param {ReturnType<import('./config.js').loadConfig>} config
  * @param {typeof fetch} [fetchImpl] injectable so tests never reach Spotify or YouTube
- * @param {{matchCache?: MatchCache, rooms?: RoomRegistry}} [options]
+ * @param {{matchCache?: MatchCache, rooms?: RoomRegistry, now?: () => number}} [options]
  */
 export function createApp(
   config,
   fetchImpl = fetch,
-  { matchCache = new MatchCache({ filePath: MATCH_CACHE_PATH }), rooms = new RoomRegistry() } = {},
+  { matchCache = new MatchCache({ filePath: MATCH_CACHE_PATH }), rooms = new RoomRegistry(), now = Date.now } = {},
 ) {
   const handleAuthRoute = createAuthRoutes(config, fetchImpl);
   const findVideos = createYouTubeMatcher(config, { cache: matchCache, fetchImpl });
-  const handleRoomRoute = createRoomRoutes(config, rooms);
+  const handleRoomRoute = createRoomRoutes(config, rooms, { now });
+  const allowRemoteMatch = createRateLimiter({ ...REMOTE_MATCHES, now });
 
   const server = createServer(async (req, res) => {
     try {
@@ -114,6 +120,10 @@ export function createApp(
       if (await handleAuthRoute(req, res, url)) return;
 
       if (req.method === 'GET' && url.pathname === '/youtube/match') {
+        if (isRemote(req, config) && !allowRemoteMatch(remoteAddress(req))) {
+          sendJson(res, 429, { error: 'Too many songs were looked up from your connection. Try again in a few minutes.' });
+          return;
+        }
         await handleYouTubeMatch(res, url, findVideos);
         return;
       }
@@ -123,7 +133,9 @@ export function createApp(
       if (req.method === 'GET' || req.method === 'HEAD') {
         // Locally, the room runs at localhost rather than 127.0.0.1, where YouTube won't
         // play music (see appOrigin in config.js). Sign-in still uses 127.0.0.1.
-        if (config.appOrigin !== config.canonicalOrigin && requestOrigin(req, config) === config.canonicalOrigin) {
+        // Never for tunnel visitors: those addresses only exist on this computer.
+        const atCanonical = !isRemote(req, config) && requestOrigin(req, config) === config.canonicalOrigin;
+        if (config.appOrigin !== config.canonicalOrigin && atCanonical) {
           res.writeHead(302, { Location: `${config.appOrigin}${req.url}`, 'Cache-Control': 'no-store' }).end();
           return;
         }

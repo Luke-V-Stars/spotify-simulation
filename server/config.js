@@ -13,6 +13,20 @@ function isPlaceholder(value) {
   return !value || /^your_/i.test(value.trim());
 }
 
+/**
+ * The public HTTPS address friends use to reach a server on this computer, such as a
+ * Cloudflare Tunnel's, or null. Anything that isn't an HTTPS URL is ignored.
+ */
+export function readPublicOrigin(value) {
+  if (isPlaceholder(value)) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The origin a request was made to, as the browser sees it. */
 export function requestOrigin(req, config) {
   return `${config.secureCookies ? 'https' : 'http'}://${req.headers.host}`;
@@ -58,5 +72,13 @@ export function loadConfig(env = process.env) {
     port: Number(env.PORT || redirectPort),
     secureCookies: redirect.protocol === 'https:',
     usesRejectedLocalhost: redirect.hostname === 'localhost',
+    /** Whether the server runs on this computer only, rather than hosted. */
+    isLocal: isLoopback,
+    /**
+     * Where friends on other computers reach this computer's server, or null. Set from
+     * PUBLIC_URL, or by `npm run share` once its tunnel is up, so it can change while running.
+     */
+    publicOrigin: readPublicOrigin(env.PUBLIC_URL),
+    invalidPublicUrl: !isPlaceholder(env.PUBLIC_URL) && readPublicOrigin(env.PUBLIC_URL) === null,
   };
 }

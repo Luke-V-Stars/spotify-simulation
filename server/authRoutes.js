@@ -9,6 +9,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { requestOrigin } from './config.js';
+import { isRemote } from './remote.js';
 
 const AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const LOGOUT_URL = 'https://accounts.spotify.com/en/logout';
@@ -241,13 +242,21 @@ export function createAuthRoutes(config, fetchImpl = fetch) {
     const { pathname } = url;
     const { method } = req;
 
+    const remote = isRemote(req, config);
     if (method === 'GET' && pathname === '/auth/status') {
       sendJson(res, 200, {
         configured: config.configured,
         missing: config.missing,
         youtubeConfigured: config.youtubeConfigured,
-        authenticated: hasSession(req),
+        authenticated: !remote && hasSession(req),
+        // A visitor through the tunnel can't sign in: Spotify returns to 127.0.0.1, their own computer.
+        remote,
+        // Where friends on other computers can reach this server, for invite links.
+        publicOrigin: config.publicOrigin,
       });
+    } else if (remote && pathname.startsWith('/auth/')) {
+      if (method === 'GET' && pathname === '/auth/login') redirect(res, '/?auth_error=remote_sign_in');
+      else sendJson(res, 403, { error: 'Spotify sign-in only works on the computer running the room.' });
     } else if (method === 'GET' && pathname === '/auth/login') {
       handleLogin(req, res, url);
     } else if (method === 'GET' && pathname === config.callbackPath) {

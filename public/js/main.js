@@ -9,6 +9,7 @@ import { buildBookshelves, shelfFocusView } from './bookshelves/bookshelfGenerat
 import { layoutBookshelves } from './bookshelves/shelfLayout.js';
 import { planBookshelves } from './bookshelves/shelfPlanner.js';
 import { SongInteractions } from './interactions/songInteractions.js';
+import { findSharedRecord, SharedSong } from './multiplayer/listenTogether.js';
 import { fetchRoom } from './multiplayer/roomClient.js';
 import { hostedRoom, roomCodeFrom, SharedRoom } from './multiplayer/sharedRoom.js';
 import { PlaybackSwitch } from './playback/playbackSwitch.js';
@@ -41,7 +42,22 @@ const AUTH_ERROR_MESSAGES = {
   not_configured: 'Spotify credentials aren\'t set up on the server yet.',
   state_mismatch: 'That sign-in attempt could not be verified. Please try again.',
   handoff_failed: 'Signing in took too long to finish, or was started in another browser. Please try again.',
+  remote_sign_in: 'Spotify sign-in only works on the computer running the room. Ask whoever sent you here for an invite link to their room.',
 };
+
+const REMOTE_VISITOR_MESSAGE =
+  'You\'re visiting a room running on someone else\'s computer. Open the invite link they sent you to join their room, or look around the demo room.';
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Where invite links point: the public address while the room is shared (npm run share),
+ * or this page's own address, which only works on this computer if it's localhost.
+ */
+async function inviteOrigin() {
+  const status = await auth.getStatus().catch(() => null);
+  if (status?.publicOrigin) return { origin: status.publicOrigin, localOnly: false };
+  return { origin: window.location.origin, localOnly: LOCAL_HOSTS.has(window.location.hostname) };
+}
 
 const auth = new AuthClient();
 const welcome = new WelcomeOverlay({
@@ -83,6 +99,8 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
   });
 
   let playbackState = null;
+  /** When playbackState came in, since its position is from then. */
+  let playbackStateAt = 0;
   /** The record the user just asked to play, so the right copy of a duplicated song lights up. */
   let requestedRecord = null;
 
@@ -94,15 +112,53 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
     });
   const reportFailure = (error) => showToast(error.message);
 
+  /** The song shared with everyone in the room, which this player's player follows. */
+  const sharedSong = new SharedSong();
+  /** Whether this player is connected to a shared room, so the "for all" buttons can be offered. */
+  let inRoom = false;
+  /** Set when playback can never work here, so shared songs don't each report it again. */
+  let playbackBlocked = false;
+  let requestForAll = () => {};
+
+  const playRecord = (record) => {
+    requestedRecord = record;
+    playback.playTrack(record.track, record.shelf.playlist, record.shelf.tracks).catch(reportFailure);
+  };
+
+  /** Does what following the room needs now: pause, resume, or move to where everyone is. */
+  const followRoom = () => {
+    // The position as of now, not as of the last state, which can be a while ago when the room's clock is corrected.
+    const playing = playbackState && !playbackState.paused;
+    const state = playing ? { ...playbackState, positionMs: playbackState.positionMs + performance.now() - playbackStateAt } : playbackState;
+    const step = sharedSong.check(state);
+    if (step?.type === 'seek') Promise.resolve(playback.seek(step.positionMs)).catch(reportFailure);
+    else if (step) playback.toggle().catch(reportFailure);
+  };
+
+  /** The shared song, while it can still be paused or resumed. */
+  const activeShared = () => (inRoom && sharedSong.active ? sharedSong.current : null);
+
+  /** Plays the record for everyone, or pauses or resumes it if it's the shared song already. */
+  const askForAll = (record = null) => {
+    const shared = activeShared();
+    if (shared && (!record || record.track.uri === shared.uri)) {
+      requestForAll({ type: shared.paused ? 'resume' : 'pause', id: shared.id });
+    } else if (record) {
+      requestForAll({ type: 'play', shelf: record.shelf.playlist.id, slot: record.slot, uri: record.track.uri });
+    }
+  };
+
   const songPanel = new SongPanel({
     onPlay: (record) => {
       if (isOpenRecordCurrent()) {
+        sharedSong.touched();
         playback.toggle().catch(reportFailure);
       } else {
-        requestedRecord = record;
-        playback.playTrack(record.track, record.shelf.playlist, record.shelf.tracks).catch(reportFailure);
+        sharedSong.leave();
+        playRecord(record);
       }
     },
+    onPlayForAll: (record) => askForAll(record),
     onClose: () => {
       vinyl.setSelected();
       sceneManager.invalidate();
@@ -110,12 +166,30 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
   });
 
   const nowPlaying = new NowPlayingBar({
-    onToggle: () => playback.toggle().catch(reportFailure),
-    onNext: () => playback.next()?.catch(reportFailure),
-    onPrevious: () => playback.previous()?.catch(reportFailure),
+    onToggle: () => {
+      sharedSong.touched();
+      return playback.toggle().catch(reportFailure);
+    },
+    onNext: () => {
+      sharedSong.leave();
+      return playback.next()?.catch(reportFailure);
+    },
+    onPrevious: () => {
+      sharedSong.leave();
+      return playback.previous()?.catch(reportFailure);
+    },
     onSeek: (positionMs) => playback.seek(positionMs)?.catch(reportFailure),
     onVolume: (volume) => playback.setVolume(volume),
+    onForAll: () => askForAll(),
   });
+
+  /** Labels the "for all" buttons: Pause or Resume for the shared song, Play for any other record. */
+  const refreshForAll = () => {
+    const shared = activeShared();
+    const label = shared ? (shared.paused ? 'Resume for all' : 'Pause for all') : null;
+    songPanel.setForAllLabel(shared && songPanel.record?.track.uri === shared.uri ? label : 'Play for all');
+    nowPlaying.setForAll(shared && playbackState?.uris.includes(shared.uri) ? label : null);
+  };
 
   const resolvePlayingInstance = (state) => {
     if (requestedRecord && state.uris.includes(requestedRecord.track.uri)) {
@@ -128,17 +202,23 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
 
   playback.onState((state) => {
     playbackState = state;
+    playbackStateAt = performance.now();
     nowPlaying.update(state);
     roomTv.show(state);
     if (state) vinyl.setPlaying(resolvePlayingInstance(state), state.paused);
     else vinyl.setPlaying();
     refreshPanelState();
+    refreshForAll();
     sceneManager.invalidate();
+    followRoom();
   });
 
   playback.onError((message, { fatal }) => {
     showToast(message, 9000);
-    if (fatal) songPanel.disablePlayback(message);
+    if (fatal) {
+      playbackBlocked = true;
+      songPanel.disablePlayback(message);
+    }
   });
 
   const focusShelf = (shelf) => sceneManager.focusOn(shelfFocusView(shelf));
@@ -152,6 +232,7 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
       songPanel.open(record);
       vinyl.setSelected(record.instanceId);
       refreshPanelState();
+      refreshForAll();
       sceneManager.invalidate();
     },
     onShelfClick: focusShelf,
@@ -162,6 +243,63 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
 
   playback.start();
   welcome.hide();
+
+  /** @type {import('./multiplayer/sharedRoom.js').RoomMusic} */
+  const music = {
+    setShared: (shared) => {
+      inRoom = shared;
+      if (!shared) sharedSong.leave();
+      songPanel.setShared(shared);
+      refreshForAll();
+    },
+    onRequest: (callback) => {
+      requestForAll = callback;
+    },
+    realign: () => {
+      sharedSong.realign();
+      followRoom();
+    },
+    song: (action, song, { by, late, positionMs }) => {
+      const record = findSharedRecord(vinyl.records, song);
+      if (!record) {
+        if (action === 'play') showToast(`${by ?? 'Someone'} played a song for everyone that isn't in this room.`);
+        return;
+      }
+      sharedSong.update(action, { id: song.id, uri: record.track.uri, paused: song.paused, durationMs: record.track.durationMs, positionMs });
+      refreshForAll();
+      const title = `“${record.track.title}”`;
+      const isPlayingHere = playbackState?.uris.includes(record.track.uri) ?? false;
+
+      if (action === 'play') {
+        if (late && !sharedSong.active) {
+          sharedSong.leave(); // joined after it ended: nothing to join in with
+          return;
+        }
+        const chosenBy = by ? `, chosen by ${by}` : '';
+        if (song.paused) {
+          showToast(`${title} is paused for everyone${chosenBy}. It starts when someone clicks Resume for all on its record.`, 9000);
+          return;
+        }
+        showToast(late ? `Joining the song playing for everyone: ${title}${chosenBy}.` : by ? `${by} played ${title} for everyone.` : `Playing ${title} for everyone.`);
+        if (!playbackBlocked) playRecord(record);
+        return;
+      }
+
+      if (action === 'pause' || action === 'resume') {
+        const done = action === 'pause' ? 'paused' : 'resumed';
+        showToast(by ? `${by} ${done} ${title} for everyone.` : `${done[0].toUpperCase()}${done.slice(1)} ${title} for everyone.`);
+      }
+      // Resuming a song that isn't loaded here, such as one paused before this player joined, starts it.
+      const startHere = !song.paused && !isPlayingHere && !playbackBlocked && (action === 'resume' || (action === 'sync' && sharedSong.following));
+      if (startHere) {
+        sharedSong.touched(); // a song just started plays by itself, so there's nothing to resume
+        playRecord(record);
+      } else {
+        followRoom();
+      }
+    },
+  };
+  return { music };
 }
 
 function reportUnreadableShelves(playlists, assembled) {
@@ -218,7 +356,7 @@ async function startSpotifySession(sceneManager, status, hosting) {
   // These go first, so Liked Songs is at the far end of the rows, ahead of the playlists.
   const library = [...assembled.shelves, ...playlists];
   const playback = createSpotifyPlayback(api, getToken, status);
-  openRoom(sceneManager, library, playback, {
+  const { music } = openRoom(sceneManager, library, playback, {
     badge: null,
     signOutLabel: 'Sign out',
     drawerTitle: 'Your playlists',
@@ -227,7 +365,7 @@ async function startSpotifySession(sceneManager, status, hosting) {
       window.location.assign('/');
     },
   });
-  new SharedRoom({ sceneManager, hosting, library, homeUrl: '/' });
+  new SharedRoom({ sceneManager, hosting, library, homeUrl: '/', music, inviteOrigin });
   reportUnreadableShelves(playlists, assembled);
 }
 
@@ -236,13 +374,13 @@ async function startSpotifySession(sceneManager, status, hosting) {
  * @param {{joinCode?: string|null, hosting?: object|null}} [room] a shared room to join or rejoin
  */
 function startDemoSession(sceneManager, { joinCode = null, hosting = null } = {}) {
-  openRoom(sceneManager, createDemoLibrary(), new DemoPlayback(), {
+  const { music } = openRoom(sceneManager, createDemoLibrary(), new DemoPlayback(), {
     badge: 'Demo: no audio',
     signOutLabel: 'Exit demo',
     drawerTitle: 'Your playlists',
     onSignOut: () => window.location.assign('/'),
   });
-  new SharedRoom({ sceneManager, joinCode, hosting, homeUrl: '/?demo=1' });
+  new SharedRoom({ sceneManager, joinCode, hosting, homeUrl: '/?demo=1', music, inviteOrigin });
 }
 
 /**
@@ -257,7 +395,7 @@ async function startGuestSession(sceneManager, code) {
     room = await fetchRoom(code);
   } catch (error) {
     window.history.replaceState(null, '', '/');
-    welcome.showChoices({ canConnect: status.configured });
+    welcome.showChoices({ canConnect: status.configured && !status.remote });
     welcome.showMessage(error.message);
     return;
   }
@@ -270,13 +408,13 @@ async function startGuestSession(sceneManager, code) {
   const playback = status.youtubeConfigured
     ? new YouTubePlayback({ tv: new TvPanel() })
     : new UnavailablePlayback('Songs can\'t be played in someone else\'s room, because YouTube isn\'t set up on this server.');
-  openRoom(sceneManager, room.library, playback, {
+  const { music } = openRoom(sceneManager, room.library, playback, {
     badge: 'Guest',
     signOutLabel: 'Leave room',
     drawerTitle: 'Shelves in this room',
     onSignOut: () => window.location.assign('/'),
   });
-  new SharedRoom({ sceneManager, joinCode: code, homeUrl: '/' });
+  new SharedRoom({ sceneManager, joinCode: code, homeUrl: '/', music, inviteOrigin });
 }
 
 /** Removes the one-shot auth result from the URL, so a reload doesn't show it again. */
@@ -331,9 +469,11 @@ async function main() {
 
   if (!status.authenticated) {
     if (hosting) window.history.replaceState(null, '', '/'); // signed out since opening it
-    welcome.showChoices({ canConnect: status.configured });
+    welcome.showChoices({ canConnect: status.configured && !status.remote });
     if (authError) {
       welcome.showMessage(AUTH_ERROR_MESSAGES[authError] ?? `Spotify sign-in failed (${authError}).`);
+    } else if (status.remote) {
+      welcome.showMessage(REMOTE_VISITOR_MESSAGE);
     } else if (!status.configured) {
       welcome.showMessage(`To connect Spotify, add ${status.missing.join(' and ')} to .env and restart the server.`);
     }

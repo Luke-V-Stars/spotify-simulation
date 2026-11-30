@@ -7,19 +7,24 @@ const byId = (id) => document.getElementById(id);
 export class SongPanel {
   #root = byId('song-panel');
   #play = byId('song-play');
+  #playForAll = byId('song-play-all');
   #note = byId('song-note');
   #art = byId('song-art');
   #record = null;
   /** Why songs can't play at all here, such as no Premium subscription. */
   #playbackBlockedReason = null;
+  /** Whether this player is in a shared room, so songs can be played for everyone. */
+  #shared = false;
 
   /**
    * @param {object} handlers
    * @param {(record: object) => void} handlers.onPlay
+   * @param {(record: object) => void} [handlers.onPlayForAll] plays, pauses or resumes the record for everyone in a shared room
    * @param {() => void} handlers.onClose
    */
-  constructor({ onPlay, onClose }) {
+  constructor({ onPlay, onPlayForAll = () => {}, onClose }) {
     this.#play.addEventListener('click', () => onPlay(this.#record));
+    this.#playForAll.addEventListener('click', () => onPlayForAll(this.#record));
     const close = () => {
       this.close();
       onClose();
@@ -59,6 +64,19 @@ export class SongPanel {
     this.#play.hidden = reason !== null;
     this.#note.textContent = reason ?? '';
     this.#note.hidden = reason === null;
+    // Offered even when this player can't hear it, so they can still pick songs for the others.
+    this.#playForAll.hidden = !this.#shared || isLocal;
+  }
+
+  /** Names what the "for all" button does for the open record: Play, Pause or Resume for all. */
+  setForAllLabel(label) {
+    this.#playForAll.textContent = label;
+  }
+
+  /** Shows Play for all while this player is in a shared room. */
+  setShared(shared) {
+    this.#shared = shared;
+    this.#refreshPlayability();
   }
 
   close() {

@@ -6,9 +6,10 @@ import WebSocket from 'ws';
 import { createApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
 import { CLOSE_CODES, ROOM_SOCKET_PATH } from '../server/multiplayer.js';
-import { cleanName, parseClientMessage, PLAYER_COLORS, randomRoomCode, ROOM_CODE_PATTERN, RoomRegistry } from '../server/rooms.js';
+import { cleanName, parseClientMessage, PLAY_COOLDOWN_MS, PLAYER_COLORS, randomRoomCode, ROOM_CODE_PATTERN, RoomRegistry } from '../server/rooms.js';
 import { sanitizeLibrary } from '../server/sharedLibrary.js';
 import { MatchCache } from '../server/youtubeMatches.js';
+import { DRIFT_LIMIT_MS, findSharedRecord, SharedSong, ServerClock, sharedPosition } from '../public/js/multiplayer/listenTogether.js';
 import { easePose, PoseThrottle } from '../public/js/multiplayer/presence.js';
 import { createRoom, fetchRoom, RoomClient } from '../public/js/multiplayer/roomClient.js';
 
@@ -50,9 +51,42 @@ test('join and move messages are read, and anything else is refused', () => {
     '{"type":"move","x":"1","z":0,"yaw":0}',
     '{"type":"move","x":1,"z":0}',
     '{"type":"move","x":1e9,"z":0,"yaw":0}',
-    JSON.stringify({ type: 'move', x: 1, z: 0, yaw: 0, padding: 'x'.repeat(600) }),
+    JSON.stringify({ type: 'move', x: 1, z: 0, yaw: 0, padding: 'x'.repeat(800) }),
   ]) {
     assert.equal(parseClientMessage(text), null, text.slice(0, 40));
+  }
+});
+
+test('play messages name a record by shelf, place and song, and anything odd is refused', () => {
+  const song = { shelf: '37i9dQZF1DXcBWIGoYBM5M', slot: 3, uri: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC' };
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'play', ...song, extra: 'ignored' })), { type: 'play', song });
+  for (const ok of [
+    { shelf: 'top-songs', slot: 0, uri: 'spotify:local:Artist:Album:Song+Title:215' },
+    { shelf: 'demo-4', slot: 12, uri: 'demo:track:4:12' },
+  ]) {
+    assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'play', ...ok })), { type: 'play', song: ok });
+  }
+  for (const bad of [
+    { ...song, shelf: '../etc' },
+    { ...song, shelf: '' },
+    { ...song, slot: -1 },
+    { ...song, slot: 1.5 },
+    { ...song, slot: '3' },
+    { ...song, slot: 30_000 },
+    { ...song, uri: 'https://evil.example/track' },
+    { ...song, uri: 'spotify:track:<script>' },
+    { ...song, uri: 'spotify:local:has space' },
+    { shelf: song.shelf, slot: 3 },
+  ]) {
+    assert.equal(parseClientMessage(JSON.stringify({ type: 'play', ...bad })), null, JSON.stringify(bad));
+  }
+});
+
+test('pause and resume messages name the shared song by its number', () => {
+  assert.deepEqual(parseClientMessage('{"type":"pause","id":3}'), { type: 'pause', id: 3 });
+  assert.deepEqual(parseClientMessage('{"type":"resume","id":1}'), { type: 'resume', id: 1 });
+  for (const text of ['{"type":"pause"}', '{"type":"pause","id":0}', '{"type":"pause","id":-2}', '{"type":"resume","id":1.5}', '{"type":"resume","id":"1"}', '{"type":"pause","id":1e12}']) {
+    assert.equal(parseClientMessage(text), null, text);
   }
 });
 
@@ -84,14 +118,14 @@ const inbox = () => {
 };
 
 test('joining a room tells you who is there, and tells them about you', () => {
-  const { registry } = testRegistry();
+  const { registry } = testRegistry({ now: () => 5000 });
   const code = registry.create()?.code;
   assert.match(code, ROOM_CODE_PATTERN);
 
   const sam = inbox();
   const samJoin = registry.join(code, { name: 'Sam', pose: { x: 1, z: 2, yaw: 0 } }, sam.send);
   assert.equal(samJoin.ok, true);
-  assert.deepEqual(sam.last(), { type: 'welcome', id: samJoin.player.id, room: code, players: [] });
+  assert.deepEqual(sam.last(), { type: 'welcome', id: samJoin.player.id, room: code, now: 5000, players: [] });
 
   const alex = inbox();
   const alexJoin = registry.join(code, { name: 'Alex' }, alex.send);
@@ -121,6 +155,129 @@ test('moves reach everyone else in the room, and leaving is announced', () => {
   assert.deepEqual(alex.last(), { type: 'left', id: samPlayer.id });
   registry.move(samPlayer, { x: 9, z: 9, yaw: 0 });
   assert.equal(alex.last().type, 'left', 'a player who left can\'t move');
+});
+
+test('a song played for everyone reaches the whole room, chooser included, with the time it started', () => {
+  let clock = 10_000;
+  const { registry } = testRegistry({ now: () => clock });
+  const code = registry.create()?.code;
+  const other = registry.create()?.code;
+  const sam = inbox();
+  const alex = inbox();
+  const stranger = inbox();
+  const { player: samPlayer } = registry.join(code, { name: 'Sam' }, sam.send);
+  const { player: alexPlayer } = registry.join(code, { name: 'Alex' }, alex.send);
+  registry.join(other, { name: 'Stranger' }, stranger.send);
+
+  const song = { shelf: 'top-songs', slot: 2, uri: 'spotify:track:abc' };
+  registry.play(alexPlayer, song);
+  const expected = {
+    type: 'song',
+    action: 'play',
+    by: alexPlayer.id,
+    name: 'Alex',
+    now: 10_000,
+    song: { id: 1, ...song, by: alexPlayer.id, name: 'Alex', at: 10_000, paused: false, positionMs: 0 },
+  };
+  assert.deepEqual(alex.last(), expected, 'the chooser hears it too, so everyone starts it the same way');
+  assert.deepEqual(sam.last(), expected);
+  assert.equal(stranger.messages.length, 1, 'other rooms hear nothing');
+
+  // Someone joining later is told what's playing, and the time, so they can join in partway.
+  clock = 40_000;
+  const late = inbox();
+  registry.join(code, { name: 'Late' }, late.send);
+  assert.equal(late.last().now, 40_000);
+  assert.deepEqual(late.last().song, expected.song);
+
+  // Guests can choose songs too. Each new song gets the next number.
+  registry.play(samPlayer, { ...song, slot: 5 });
+  assert.equal(alex.last().song.slot, 5);
+  assert.equal(alex.last().song.id, 2);
+  assert.equal(alex.last().by, samPlayer.id);
+});
+
+test('anyone can pause the shared song for everyone, and resuming carries on from there', () => {
+  let clock = 0;
+  const { registry } = testRegistry({ now: () => clock });
+  const code = registry.create()?.code;
+  const sam = inbox();
+  const alex = inbox();
+  const { player: samPlayer } = registry.join(code, { name: 'Sam' }, sam.send);
+  const { player: alexPlayer } = registry.join(code, { name: 'Alex' }, alex.send);
+
+  registry.pause(samPlayer, 1);
+  assert.equal(sam.last().type, 'joined', 'nothing to pause yet');
+
+  clock = 1_000;
+  registry.play(samPlayer, { shelf: 'a', slot: 0, uri: 'spotify:track:x' });
+  clock = 31_000;
+  registry.pause(alexPlayer, 1);
+  assert.deepEqual(
+    { action: sam.last().action, by: sam.last().by, name: sam.last().name, paused: sam.last().song.paused, positionMs: sam.last().song.positionMs },
+    { action: 'pause', by: alexPlayer.id, name: 'Alex', paused: true, positionMs: 30_000 },
+  );
+  assert.deepEqual(alex.last(), sam.last(), 'the one who paused hears it too');
+
+  // A second pause, say from two people clicking at once, changes nothing.
+  const count = sam.messages.length;
+  clock = 33_000;
+  registry.pause(samPlayer, 1);
+  assert.equal(sam.messages.length, count);
+
+  // A latecomer sees it paused where it stopped.
+  const late = inbox();
+  registry.join(code, { name: 'Late' }, late.send);
+  assert.equal(late.last().song.paused, true);
+  assert.equal(late.last().song.positionMs, 30_000);
+
+  // Resuming a minute later picks up at 30 s: it's as if the song started at 61 s - 30 s.
+  clock = 91_000;
+  registry.resume(samPlayer, 1);
+  assert.equal(alex.last().action, 'resume');
+  assert.equal(alex.last().song.paused, false);
+  assert.equal(alex.last().song.at, 61_000);
+
+  // A click meant for an older song does nothing once a new one is playing.
+  clock = 95_000;
+  registry.play(alexPlayer, { shelf: 'a', slot: 1, uri: 'spotify:track:y' });
+  clock = 97_000;
+  const before = sam.messages.length;
+  registry.pause(samPlayer, 1);
+  assert.equal(sam.messages.length, before, 'stale song number');
+  registry.resume(samPlayer, 2);
+  assert.equal(sam.messages.length, before, 'not paused, so nothing to resume');
+});
+
+test('one player can\'t change the song for everyone faster than once a second', () => {
+  let clock = 0;
+  const { registry } = testRegistry({ now: () => clock });
+  const code = registry.create()?.code;
+  const sam = inbox();
+  const alex = inbox();
+  const { player: samPlayer } = registry.join(code, { name: 'Sam' }, sam.send);
+  const { player: alexPlayer } = registry.join(code, { name: 'Alex' }, alex.send);
+  const song = { shelf: 'top-songs', slot: 0, uri: 'spotify:track:abc' };
+
+  registry.play(samPlayer, song);
+  const before = alex.messages.length;
+  clock = PLAY_COOLDOWN_MS - 1;
+  registry.play(samPlayer, { ...song, slot: 1 });
+  registry.pause(samPlayer, 1);
+  assert.equal(alex.messages.length, before, 'too soon: dropped');
+  registry.play(alexPlayer, { ...song, slot: 2 });
+  assert.equal(sam.last().song.slot, 2, 'the cooldown is per player');
+  clock = PLAY_COOLDOWN_MS;
+  registry.play(samPlayer, { ...song, slot: 3 });
+  assert.equal(alex.last().song.slot, 3);
+
+  const songId = alex.last().song.id;
+  registry.leave(samPlayer);
+  const afterLeaving = alex.messages.length;
+  clock += 10_000;
+  registry.play(samPlayer, song);
+  registry.pause(samPlayer, songId);
+  assert.equal(alex.messages.length, afterLeaving, 'a player who left can\'t change the song');
 });
 
 test('a full room, or one that doesn\'t exist, refuses to let you in', () => {
@@ -323,6 +480,42 @@ test('two players in a room see each other join, move and leave', async () => {
   assert.deepEqual(await sam.next(), { type: 'left', id: joined.player.id });
   sam.ws.close();
   await sam.closed;
+});
+
+test('a guest playing and pausing a song for everyone reaches the host over a real socket', async () => {
+  const code = await openRoom();
+  const host = connect();
+  await host.opened;
+  host.send({ type: 'join', room: code, name: 'Host' });
+  const welcome = await host.next();
+  assert.equal(typeof welcome.now, 'number');
+
+  const guest = connect();
+  await guest.opened;
+  guest.send({ type: 'join', room: code, name: 'Guest' });
+  await guest.next();
+  await host.next(); // Guest joined
+
+  guest.send({ type: 'play', shelf: 'demo-0', slot: 1, uri: 'demo:track:0:1' });
+  const heard = await host.next();
+  assert.equal(heard.type, 'song');
+  assert.equal(heard.action, 'play');
+  assert.equal(heard.name, 'Guest');
+  assert.equal(heard.song.uri, 'demo:track:0:1');
+  assert.ok(Math.abs(heard.song.at - welcome.now) < 5000);
+  assert.deepEqual(await guest.next(), heard);
+
+  host.send({ type: 'pause', id: heard.song.id });
+  const paused = await guest.next();
+  assert.equal(paused.action, 'pause');
+  assert.equal(paused.name, 'Host');
+  assert.equal(paused.song.paused, true);
+  await host.next();
+
+  guest.send({ type: 'play', shelf: 'demo-0', slot: 1, uri: 'javascript:alert(1)' });
+  assert.equal(await guest.closed, CLOSE_CODES.badMessage);
+  host.ws.close();
+  await host.closed;
 });
 
 test('sockets from other sites are refused before they connect', async () => {
@@ -617,4 +810,209 @@ test('the host key goes out with the join, and only when there is one', () => {
   guest.connect();
   socket().fire('open');
   assert.equal('hostKey' in socket().sent[0], false);
+});
+
+// --- Listening together -----------------------------------------------------------------
+
+test('the room client sends play, pause and resume for everyone, and passes on what it hears', () => {
+  const { client, socket } = testClient();
+  const songs = [];
+  client.on('song', (message) => songs.push(message));
+  client.connect();
+  assert.equal(client.sendSong({ type: 'play', shelf: 'a', slot: 0, uri: 'spotify:track:x' }), false, 'not connected yet');
+  socket().fire('open');
+  assert.equal(client.sendSong({ type: 'play', shelf: 'a', slot: 0, uri: 'spotify:track:x', extra: 1 }), true);
+  assert.deepEqual(socket().sent.at(-1), { type: 'play', shelf: 'a', slot: 0, uri: 'spotify:track:x' });
+  client.sendSong({ type: 'pause', id: 4 });
+  assert.deepEqual(socket().sent.at(-1), { type: 'pause', id: 4 });
+  const heard = { type: 'song', action: 'resume', by: 'p2', name: 'Alex', song: { id: 4, uri: 'spotify:track:x', at: 123, paused: false, positionMs: 0 } };
+  socket().fire('message', { data: JSON.stringify(heard) });
+  assert.deepEqual(songs, [heard]);
+});
+
+test('the server clock says how long ago a song started, whatever this computer\'s clock says', () => {
+  let local = 1_000;
+  const clock = new ServerClock(() => local);
+  clock.set(50_000); // this computer's clock is 49 s behind the server's
+  local = 4_000;
+  assert.equal(clock.since(50_000), 3_000);
+  assert.equal(clock.since(60_000), 0, 'never negative');
+  // A message read 2 s late seems to say the server is behind: the earlier, better reading is kept.
+  clock.set(51_000);
+  assert.equal(clock.since(50_000), 3_000);
+  // A reading that shows the server further ahead is better, and replaces it.
+  clock.set(53_500);
+  assert.equal(clock.since(50_000), 3_500);
+  assert.equal(sharedPosition({ paused: false, at: 47_000, positionMs: 0 }, clock), 6_500);
+  assert.equal(sharedPosition({ paused: true, at: 47_000, positionMs: 1_234 }, clock), 1_234, 'frozen while paused');
+});
+
+test('a shared song is found on the same shelf and place, or any copy if the room differs', () => {
+  const shelfA = { playlist: { id: 'a' } };
+  const shelfB = { playlist: { id: 'b' } };
+  const records = [
+    { instanceId: 0, slot: 0, shelf: shelfA, track: { uri: 'spotify:track:x' } },
+    { instanceId: 1, slot: 0, shelf: shelfB, track: { uri: 'spotify:track:y' } },
+    { instanceId: 2, slot: 1, shelf: shelfB, track: { uri: 'spotify:track:x' } },
+  ];
+  assert.equal(findSharedRecord(records, { shelf: 'b', slot: 1, uri: 'spotify:track:x' }).instanceId, 2, 'the exact copy');
+  assert.equal(findSharedRecord(records, { shelf: 'b', slot: 9, uri: 'spotify:track:x' }).instanceId, 0, 'any copy');
+  assert.equal(findSharedRecord(records, { shelf: 'b', slot: 1, uri: 'spotify:track:z' }), null);
+});
+
+/** A shared song whose position is set by the test. */
+function shared(overrides = {}) {
+  const song = { id: 1, uri: 'u:1', paused: false, durationMs: 200_000, at: 0, ...overrides };
+  song.positionMs = () => song.at;
+  return song;
+}
+const playing = (uri, positionMs, extra = {}) => ({ uris: [uri], paused: false, positionMs, durationMs: 200_000, ...extra });
+
+test('a shared song is moved to where everyone else is, once, when it starts playing here', () => {
+  const follow = new SharedSong();
+  assert.equal(follow.check(playing('u:1', 0)), null, 'nothing shared yet');
+
+  // YouTube took 3.5 s to find and load the video: it jumps ahead to join the others.
+  follow.update('play', shared({ at: 3_500 }));
+  assert.equal(follow.check(playing('u:0', 50_000)), null, 'still on the last song');
+  assert.equal(follow.check(playing('u:1', 0, { paused: true })), null, 'still loading');
+  assert.equal(follow.check(null), null);
+  assert.deepEqual(follow.check(playing('u:1', 0)), { type: 'seek', positionMs: 3_500 });
+  assert.equal(follow.check(playing('u:1', 0)), null, 'only once');
+
+  // Close enough is left alone, and so is a song that has finished.
+  follow.update('play', shared({ at: DRIFT_LIMIT_MS - 100 }));
+  assert.equal(follow.check(playing('u:1', 0)), null);
+  follow.update('play', shared({ at: 250_000 }));
+  assert.equal(follow.active, false);
+  assert.equal(follow.check(playing('u:1', 0)), null);
+
+  // Choosing another song stops following, until the room plays something new.
+  follow.update('play', shared({ at: 90_000 }));
+  follow.leave();
+  assert.equal(follow.following, false);
+  assert.equal(follow.check(playing('u:1', 0)), null);
+  follow.update('play', shared({ id: 2, at: 90_000 }));
+  assert.deepEqual(follow.check(playing('u:1', 300)), { type: 'seek', positionMs: 90_000 });
+});
+
+test('pausing for everyone pauses here, even if the song was still loading', () => {
+  const follow = new SharedSong();
+  follow.update('play', shared());
+  follow.update('pause', shared({ paused: true, at: 1_000 }));
+  assert.equal(follow.active, true, 'a paused song can still be resumed');
+  assert.equal(follow.check(playing('u:1', 0, { paused: true })), null, 'loading: wait for it to start');
+  assert.deepEqual(follow.check(playing('u:1', 200)), { type: 'pause' }, 'started: pause it straight away');
+  assert.equal(follow.check(playing('u:1', 300)), null, 'paused once: playing it again yourself is your choice');
+
+  // Pausing yourself before the room does isn't undone later.
+  follow.update('play', shared({ id: 2 }));
+  follow.update('pause', shared({ id: 2, paused: true }));
+  follow.touched();
+  assert.equal(follow.check(playing('u:1', 500)), null);
+});
+
+test('resuming for everyone resumes here, then lines up with the others', () => {
+  const follow = new SharedSong();
+  follow.update('play', shared());
+  follow.update('pause', shared({ paused: true, at: 30_000 }));
+  follow.check(playing('u:1', 30_000)); // paused here
+  const resumed = shared({ at: 30_000 });
+  follow.update('resume', resumed);
+  assert.deepEqual(follow.check(playing('u:1', 30_000, { paused: true })), { type: 'resume' });
+  resumed.at = 31_000;
+  assert.equal(follow.check(playing('u:1', 30_100)), null, 'within the drift limit');
+
+  // Resuming also brings back someone who'd wandered off to another song.
+  follow.leave();
+  follow.update('resume', shared({ id: 1, at: 40_000 }));
+  assert.equal(follow.following, true);
+
+  // After reconnecting, a pause that happened meanwhile is followed too.
+  follow.update('sync', shared({ paused: true }));
+  assert.deepEqual(follow.check(playing('u:1', 0)), { type: 'pause' });
+});
+
+// --- Setting the clock closer after joining -------------------------------------------
+
+test('a player can ask the server its time, and only they are told', () => {
+  assert.deepEqual(parseClientMessage('{"type":"time"}'), { type: 'time' });
+  assert.deepEqual(parseClientMessage('{"type":"time","now":1}'), { type: 'time' }, 'extra fields are dropped');
+
+  let now = 5000;
+  const { registry } = testRegistry({ now: () => now });
+  const code = registry.create().code;
+  const sam = inbox();
+  const alex = inbox();
+  const { player } = registry.join(code, { name: 'Sam' }, sam.send);
+  registry.join(code, { name: 'Alex' }, alex.send);
+  const alexHeard = alex.messages.length;
+
+  now = 9000;
+  registry.time(player);
+  assert.deepEqual(sam.last(), { type: 'time', now: 9000 });
+  assert.equal(alex.messages.length, alexHeard, 'nobody else is told');
+
+  registry.leave(player);
+  const samHeard = sam.messages.length;
+  registry.time(player);
+  assert.equal(sam.messages.length, samHeard, 'not after leaving');
+});
+
+test('the server answers a time request over a real socket', async () => {
+  const code = await openRoom();
+  const sam = connect();
+  await sam.opened;
+  sam.send({ type: 'join', room: code, name: 'Sam' });
+  const welcome = await sam.next();
+  sam.send({ type: 'time' });
+  const reply = await sam.next();
+  assert.equal(reply.type, 'time');
+  assert.ok(reply.now >= welcome.now && reply.now - welcome.now < 5000);
+  sam.ws.close();
+  await sam.closed;
+});
+
+test('the room client asks the server its time, and passes on the answer', () => {
+  const { client, socket } = testClient();
+  const times = [];
+  client.on('time', (message) => times.push(message));
+  client.connect();
+  client.requestTime(); // not connected yet: nothing sent, nothing thrown
+  socket().fire('open');
+  client.requestTime();
+  assert.deepEqual(socket().sent.at(-1), { type: 'time' });
+  assert.equal(socket().sent.filter((message) => message.type === 'time').length, 1);
+  socket().fire('message', { data: JSON.stringify({ type: 'time', now: 42 }) });
+  assert.deepEqual(times, [{ type: 'time', now: 42 }]);
+});
+
+test('the server clock says how far a closer reading moved it', () => {
+  let local = 0;
+  const clock = new ServerClock(() => local);
+  assert.equal(clock.set(10_000), 0, 'the first reading has nothing to correct');
+  // The welcome was read 9 s late, while the room was being built: the next reading is 9 s closer.
+  local = 1_000;
+  assert.equal(clock.set(20_000), 9_000);
+  assert.equal(clock.since(19_000), 1_000);
+  local = 2_000;
+  assert.equal(clock.set(20_500), 0, 'a reading read late is no closer');
+});
+
+test('a corrected clock lines the shared song up again', () => {
+  const follow = new SharedSong();
+  const song = shared({ at: 60_000 });
+  follow.update('play', song);
+  // Joined late with a clock 9 s behind: it started at 60 s and looked right.
+  assert.equal(follow.check(playing('u:1', 60_000)), null);
+  song.at = 70_000; // the clock was corrected: everyone is really at 70 s
+  assert.equal(follow.check(playing('u:1', 61_000)), null, 'already lined up, so not checked again');
+  follow.realign();
+  assert.deepEqual(follow.check(playing('u:1', 61_000)), { type: 'seek', positionMs: 70_000 });
+  assert.equal(follow.check(playing('u:1', 70_000)), null, 'once');
+
+  // A song paused here, or not playing here, isn't moved.
+  follow.realign();
+  assert.equal(follow.check(playing('u:1', 0, { paused: true })), null);
+  assert.equal(follow.check(playing('u:9', 0)), null);
 });

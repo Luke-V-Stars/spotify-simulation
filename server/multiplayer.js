@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { hasSession } from './authRoutes.js';
+import { createRateLimiter, isAllowedOrigin, isRemote, remoteAddress } from './remote.js';
 import { parseClientMessage, ROOM_CODE_PATTERN } from './rooms.js';
 import { sanitizeLibrary } from './sharedLibrary.js';
 
@@ -41,6 +42,8 @@ const MAX_BUFFERED_BYTES = 256 * 1024;
 /** The largest library upload accepted. A library of 30,000 songs is about 12 MB. */
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 const ROOM_PATH = /^\/rooms\/([A-Za-z0-9]{6})$/;
+/** Demo rooms a visitor from another computer can open, so a leaked link can't fill the server. */
+const REMOTE_ROOMS = { limit: 5, windowMs: 10 * 60 * 1000 };
 
 /** A failure with a status and a message for the user. */
 class RequestError extends Error {
@@ -78,15 +81,20 @@ async function readJson(req) {
  * host's own shelves, which needs a Spotify session, so strangers can't fill the
  * server's memory. The answer's hostKey is the creator's proof of being the host.
  */
-async function handleCreate(req, res, config, rooms) {
+async function handleCreate(req, res, config, rooms, allowRemoteRoom) {
   // Browsers send Origin on POST. Another site's page can't open rooms on a visitor's behalf.
-  if (req.headers.origin && req.headers.origin !== config.appOrigin) {
+  if (req.headers.origin && !isAllowedOrigin(req.headers.origin, config)) {
     throw new RequestError(403, 'Rooms can only be opened from this site.');
+  }
+  const remote = isRemote(req, config);
+  if (remote && !allowRemoteRoom(remoteAddress(req))) {
+    throw new RequestError(429, 'Too many rooms were opened from your connection. Try again in a few minutes.');
   }
   let library = null;
   if (Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding']) {
     const body = await readJson(req);
     if (body?.library !== undefined) {
+      if (remote) throw new RequestError(403, 'Only the computer running the room can share its Spotify library.');
       if (!hasSession(req)) throw new RequestError(401, 'Connect Spotify to share your own room.');
       const playlists = sanitizeLibrary(body.library);
       if (!playlists) throw new RequestError(400, "This library can't be shared: it's empty, too large or not a library.");
@@ -123,14 +131,15 @@ function handleGet(res, code, rooms) {
  * The HTTP routes for rooms.
  * @returns route handler resolving to true when it handled the request
  */
-export function createRoomRoutes(config, rooms) {
+export function createRoomRoutes(config, rooms, { now = Date.now } = {}) {
+  const allowRemoteRoom = createRateLimiter({ ...REMOTE_ROOMS, now });
   return async function handleRoomRoute(req, res, url) {
     const match = ROOM_PATH.exec(url.pathname);
     const isCreate = req.method === 'POST' && url.pathname === '/rooms';
     const isGet = req.method === 'GET' && match;
     if (!isCreate && !isGet) return false;
     try {
-      if (isCreate) await handleCreate(req, res, config, rooms);
+      if (isCreate) await handleCreate(req, res, config, rooms, allowRemoteRoom);
       else handleGet(res, match[1], rooms);
     } catch (error) {
       if (!(error instanceof RequestError)) throw error;
@@ -171,8 +180,9 @@ export function attachMultiplayer(server, config, rooms) {
       pathname = null;
     }
     // Browsers always send Origin on WebSockets. Checking it stops other sites' pages
-    // from connecting on a visitor's behalf.
-    const status = pathname !== ROOM_SOCKET_PATH ? '404 Not Found' : req.headers.origin !== config.appOrigin ? '403 Forbidden' : null;
+    // from connecting on a visitor's behalf. Pages at the public address are allowed too.
+    const status =
+      pathname !== ROOM_SOCKET_PATH ? '404 Not Found' : !isAllowedOrigin(req.headers.origin, config) ? '403 Forbidden' : null;
     if (status) {
       socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
       return;
@@ -232,6 +242,14 @@ function handleConnection(ws, rooms) {
       clearTimeout(joinTimer);
     } else if (message.type === 'move') {
       rooms.move(player, message.pose);
+    } else if (message.type === 'play') {
+      rooms.play(player, message.song);
+    } else if (message.type === 'pause') {
+      rooms.pause(player, message.id);
+    } else if (message.type === 'resume') {
+      rooms.resume(player, message.id);
+    } else if (message.type === 'time') {
+      rooms.time(player);
     }
     return undefined;
   });

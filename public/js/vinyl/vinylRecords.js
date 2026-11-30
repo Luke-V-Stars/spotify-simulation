@@ -240,7 +240,7 @@ const FRAGMENT_SHADER = /* glsl */ `
 `;
 
 export class VinylRecords {
-  /** @type {Array<{instanceId: number, track: object, shelf: object}>} */
+  /** @type {Array<{instanceId: number, track: object, shelf: object, slot: number}>} */
   records = [];
   /** First instance id of each shelf, so a picked slot converts to a record. */
   #firstInstanceByShelf = new Map();
@@ -316,7 +316,7 @@ export class VinylRecords {
         this.#mesh.setMatrixAt(instanceId, world);
         layers[instanceId] = layerForTrack(track);
 
-        this.records.push({ instanceId, track, shelf });
+        this.records.push({ instanceId, track, shelf, slot: slotIndex });
         const sameSong = this.#instancesByUri.get(track.uri);
         if (sameSong) sameSong.push(instanceId);
         else this.#instancesByUri.set(track.uri, [instanceId]);

@@ -341,6 +341,14 @@ body.has-tv.has-now-playing .song-panel {
   overflow-wrap: anywhere;
 }
 
+.song-play-all {
+  margin-top: 8px;
+}
+
+.song-play-all[hidden] {
+  display: none;
+}
+
 .song-note {
   margin: 10px 0 0;
   color: var(--ink-muted);
@@ -442,6 +450,25 @@ body.has-tv.has-now-playing .song-panel {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.now-for-all {
+  margin-left: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.now-for-all:hover {
+  border-color: var(--gold);
+}
+
+.now-for-all[hidden] {
+  display: none;
 }
 
 .now-skip {
@@ -659,6 +686,7 @@ body.has-tv.has-now-playing .song-panel {
 
   .song-details,
   .song-panel .primary-button,
+  .song-panel .song-play-all,
   .song-note {
     grid-column: 1 / -1;
   }
