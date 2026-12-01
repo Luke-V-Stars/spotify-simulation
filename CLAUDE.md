@@ -26,7 +26,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - `remote.js` holds the rules for tunnel visitors, and `tunnel.js` starts cloudflared for `npm run share`.
 - `public/js/main.js` is the composition root. Modules only know each other through the interfaces passed in there.
 - `public/js/{auth,spotify,youtube,playback,scene,bookshelves,vinyl,interactions,ui}/` contain the feature modules.
-- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`, `touchControls.test.js`, `touchHint.test.js`.
+- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`, `touchControls.test.js`, `touchHint.test.js`, `tvPanel.test.js`.
   - `support/fakePage.js` (`installFakePage()`) stubs `document`/`window` so page modules run under Node. Install it before a dynamic `import()` of the module, since some (like `toast.js`) look up elements as they load. Tests using it get files of their own, because the globals must not reach other tests (each test file runs in its own process). It's outside the `tests/*.test.js` glob, so it isn't run as a test.
   - `sharedRoom.test.js` drives `SharedRoom` with the fake page, `t.mock.timers` and an injected `createClient`.
 
@@ -51,6 +51,11 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
 - **localhost vs 127.0.0.1:** Spotify rejects `localhost` redirect URIs, so sign-in uses `127.0.0.1`. YouTube refuses to play music videos (error 150) on a page addressed by an IP number, which was confirmed in headless Chrome: the same videos play at `localhost`. So the room is served at `localhost` (`config.appOrigin`), and `127.0.0.1` pages redirect there. After the OAuth callback, the session is handed over through `/auth/handoff` with a one-time, 60-second code bound to a `sp_handoff` nonce cookie. Hosted deployments with a real domain don't hand over.
 - **Referrer-Policy is `strict-origin-when-cross-origin`**, because YouTube's embed requires a Referer.
 - **YouTube's on-screen TV** must stay visible, at least 200×200 and uncovered, under YouTube's policy. The 3D wall TV shows cover art, because cross-origin iframes can't be drawn into WebGL.
+  - **Smaller and Hide (user's choice, 2026-12-01):** the user asked for a way to minimize the TV while music plays. A hidden player with audio running breaks YouTube's terms, and so does audio-only playback, so the user chose both options that are allowed.
+  - **Smaller** puts `tv-small` on `<html>` (it must outrank the `:root` size variables in media queries). That sets `--tv-width`/`--tv-height` to 200px, and everything placed from those variables follows. The choice is saved as `vinyl-room:tv-size`.
+  - **Hide** tucks the TV away (`TvPanel.isTucked`, the Show TV pill `#tv-show` in the top bar). `YouTubePlayback` pauses on `onTuck` and resumes on `onUntuck` only if it was playing.
+  - Every start brings the TV back: `show()` on each song (`#playAt`) and `reveal()` in `toggle()`. Remote Play or Resume for all go through these too. A PLAYING or BUFFERING event while tucked can only be a late one, so it's paused again rather than revealed.
+  - The buttons sit in `.tv-bar` under the screen, never over it. `--tv-panel-height` includes `--tv-bar-height` (28px, 40px on touch).
 - **YouTube quota:** search costs 100 units against a default of 10,000 a day, so about 100 new songs a day. Matches are cached for 30 days in `data/youtube-matches.json`. Anyone who can reach `/youtube/match` can spend the quota, which matters for a public deployment.
 - **YouTube Premium can't remove ads** in embedded players for guests. The user dropped that idea.
 - **Spotify Development Mode limits (February 2026):** followed playlists come back without songs, there are 5 allowlisted users, and playback needs Premium for every listener.
@@ -144,6 +149,8 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-12-01, smaller and hidden TV:** Added Smaller (200×200) and Hide (pauses) to the YouTube TV, with Show TV in the top bar (see YouTube's on-screen TV). The 5 new YouTube tests failed against the old `youtubePlayback.js`. Headless Chrome at 4 phone sizes and desktop: a 200×200 player when smaller, no overlaps, and Show TV only while hidden. The demo never shows the TV, so the script imported `/js/ui/tvPanel.js` into the page (`tv-check.mjs` in that session's scratchpad). Tests: 296 passing.
 
 - **2026-12-01, touch hint:** Added the touch screen's look, walk and tap labels (see Phone layout). In headless Chrome: labels placed either side of the split, ticks after each gesture, learned and saved after both, gone after a reload, and never shown on desktop. Tests: 288 passing.
 

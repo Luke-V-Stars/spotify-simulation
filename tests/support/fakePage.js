@@ -62,6 +62,7 @@ export function installFakePage({ localStorage = {} } = {}) {
   globalThis.document = {
     getElementById: element,
     body: fakeElement(),
+    documentElement: fakeElement(),
     addEventListener(type, callback) {
       (documentListeners[type] ??= []).push(callback);
     },

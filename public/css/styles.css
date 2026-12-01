@@ -26,9 +26,19 @@
   --tv-width: 480px;
   --tv-height: 270px;
   --tv-top: var(--top-clear);
-  /* The whole TV panel: the player plus its padding, border and status line. */
-  --tv-panel-height: calc(var(--tv-height) + 38px);
+  --tv-bar-height: 28px;
+  /* The whole TV panel: the player plus its padding, border and the bar of status and buttons. */
+  --tv-panel-height: calc(var(--tv-height) + var(--tv-bar-height) + 22px);
   --tv-panel-width: calc(var(--tv-width) + 18px);
+}
+
+/*
+ * The TV made smaller: 200 × 200 is the least YouTube allows. On the root element, so it
+ * outranks every :root size below, and the variables worked out from it follow.
+ */
+html.tv-small {
+  --tv-width: 200px;
+  --tv-height: 200px;
 }
 
 @supports (height: 100dvh) {
@@ -377,15 +387,45 @@ body.has-tv .song-panel {
   border: 0;
 }
 
+.tv-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: var(--tv-width);
+  height: var(--tv-bar-height);
+  margin-top: 6px;
+}
+
 .tv-status {
-  max-width: var(--tv-width);
-  margin: 6px 2px 0;
+  flex: 1;
+  min-width: 0;
+  margin: 0 2px;
   overflow: hidden;
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* Too narrow for the line at the smallest size, so the buttons sit at the right. */
+html.tv-small .tv-status {
+  visibility: hidden;
+}
+
+.tv-button {
+  flex: none;
+  height: 100%;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tv-button:hover {
+  border-color: var(--gold);
 }
 
 .song-close {
@@ -714,6 +754,7 @@ body.has-tv .song-panel {
 @media (pointer: coarse) {
   :root {
     --top-bar-height: 44px;
+    --tv-bar-height: 40px;
   }
 
   .pill-button {
@@ -900,6 +941,11 @@ body.has-tv .song-panel {
 
   .tv-panel {
     left: var(--inset-left);
+  }
+
+  /* Smaller, it sits at the right rather than across the screen. */
+  html.tv-small .tv-panel {
+    left: auto;
   }
 
   .mode-badge {

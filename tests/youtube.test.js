@@ -227,8 +227,11 @@ const song = (n, extra = {}) => ({
   ...extra,
 });
 
-/** A YouTubePlayback with a fake player, TV and server, recording what it's asked to do. */
-function youtubeHarness(videosBySong = {}) {
+/**
+ * A YouTubePlayback with a fake player, TV and server, recording what it's asked to do.
+ * A tuckable TV can also be hidden by the user (tv.tuck()) and brought back (tv.untuck()).
+ */
+function youtubeHarness(videosBySong = {}, { tuckable = false } = {}) {
   const calls = [];
   let handlers;
   const player = {
@@ -244,6 +247,16 @@ function youtubeHarness(videosBySong = {}) {
     getDuration: () => player.duration,
   };
   const tv = { mountElement: {}, shown: null, show: (status) => (tv.shown = status), hide: () => (tv.shown = null) };
+  if (tuckable) {
+    tv.isTucked = false;
+    tv.show = (status) => {
+      tv.shown = status;
+      tv.isTucked = false;
+    };
+    tv.reveal = () => (tv.isTucked = false);
+    tv.onTuck = (callback) => (tv.tuck = () => ((tv.isTucked = true), callback()));
+    tv.onUntuck = (callback) => (tv.untuck = () => ((tv.isTucked = false), callback()));
+  }
   const searches = [];
   const findVideos = async (track) => {
     searches.push(track.uri);
@@ -433,6 +446,66 @@ test('a player joining a shared song partway through lines up with the room on Y
   h.fire(BUFFERING);
   h.fire(PLAYING);
   assert.deepEqual(h.calls.filter(([name]) => name === 'seek'), [['seek', 60]]);
+});
+
+/** A tuckable harness playing song 1 of 2, with the calls so far cleared. */
+async function playingWithTuckableTv() {
+  const h = youtubeHarness({}, { tuckable: true });
+  const playlist = { uri: 'spotify:playlist:p', tracks: [song(1), song(2)] };
+  await h.playback.playTrack(playlist.tracks[0], playlist, playlist.tracks);
+  h.fire(PLAYING);
+  h.calls.length = 0;
+  return h;
+}
+
+const played = (h) => h.calls.filter(([name]) => name === 'play').length;
+const paused = (h) => h.calls.filter(([name]) => name === 'pause').length;
+
+test('hiding the TV pauses the song, and showing it again carries on', async () => {
+  const h = await playingWithTuckableTv();
+  h.tv.tuck();
+  assert.equal(paused(h), 1);
+  h.fire(PAUSED);
+  h.tv.untuck();
+  assert.equal(played(h), 1);
+});
+
+test('a song already paused when the TV was hidden stays paused when it comes back', async () => {
+  const h = await playingWithTuckableTv();
+  h.fire(PAUSED);
+  h.tv.tuck();
+  h.tv.untuck();
+  assert.equal(played(h), 0);
+});
+
+test('pressing play while the TV is hidden brings it back, as YouTube must play in view', async () => {
+  const h = await playingWithTuckableTv();
+  h.tv.tuck();
+  h.fire(PAUSED);
+  await h.playback.toggle();
+  assert.equal(h.tv.isTucked, false);
+  assert.equal(played(h), 1);
+  // Showing the TV afterwards doesn't start it a second time.
+  h.tv.tuck();
+  h.tv.untuck();
+  assert.equal(played(h), 1);
+});
+
+test('a new song, chosen or played on, brings a hidden TV back', async () => {
+  const h = await playingWithTuckableTv();
+  h.tv.tuck();
+  await h.playback.next();
+  assert.equal(h.tv.isTucked, false);
+  assert.match(h.tv.shown, /^YouTube: Song 2/);
+});
+
+test('a late start from the player while the TV is hidden is paused again', async () => {
+  const h = await playingWithTuckableTv();
+  h.tv.tuck();
+  assert.equal(paused(h), 1);
+  h.fire(PLAYING); // say, the player hadn't finished starting when the TV was hidden
+  assert.equal(paused(h), 2);
+  assert.equal(h.tv.isTucked, true, 'the TV stays the way the user left it');
 });
 
 test('stopping puts the TV away and reports that nothing is playing', async () => {

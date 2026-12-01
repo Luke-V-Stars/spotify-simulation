@@ -32,6 +32,8 @@
       <button id="shelves-toggle" class="pill-button" type="button" aria-expanded="false" aria-controls="shelf-drawer">
         Shelves
       </button>
+      <!-- While the TV is hidden. Kept out of the ⋯ menu, as it's the way to get the song back. -->
+      <button id="tv-show" class="pill-button" type="button" title="Show the TV, and carry on with the song if it was playing" hidden>Show TV</button>
       <!-- On small screens these fold into the ⋯ menu. Elsewhere the menu box is invisible and they sit in the bar. -->
       <button id="menu-toggle" class="pill-button menu-toggle" type="button" aria-expanded="false" aria-controls="top-menu" aria-label="More options">⋯</button>
       <div id="top-menu" class="top-menu">
@@ -101,7 +103,12 @@
     <!-- After the panels above, so it's drawn over them: YouTube's player must never be covered. -->
     <aside id="tv-panel" class="tv-panel" aria-label="YouTube player" hidden>
       <div class="tv-screen"><div id="tv-player"></div></div>
-      <p id="tv-status" class="tv-status"></p>
+      <!-- Below the screen, never over it: YouTube's player must stay uncovered. -->
+      <div class="tv-bar">
+        <p id="tv-status" class="tv-status"></p>
+        <button id="tv-size" class="tv-button" type="button">Smaller</button>
+        <button id="tv-tuck" class="tv-button" type="button" title="Hide the TV and pause the song" aria-label="Hide the TV and pause the song">Hide</button>
+      </div>
     </aside>
 
     <section id="welcome" class="welcome" aria-labelledby="welcome-title">

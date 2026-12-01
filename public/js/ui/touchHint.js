@@ -53,7 +53,8 @@ export class TouchHint {
     window.addEventListener('resize', this.#reposition);
     if (typeof MutationObserver !== 'undefined') {
       this.#observer = new MutationObserver(this.#reposition);
-      this.#observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+      // From the root element, whose classes set the TV's size.
+      this.#observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
     }
     this.#hideTimer = setTimeout(() => this.#hide(), SHOW_MS);
   }

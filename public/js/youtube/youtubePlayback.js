@@ -54,10 +54,22 @@ export class YouTubePlayback {
   #request = 0;
   #skippedInARow = 0;
   #volume = 0.6;
+  /** Whether the song was playing when the TV was tucked away, so bringing it back carries on. */
+  #resumeOnReturn = false;
 
   /**
+   * YouTube's rules say its player must be in view while it plays, so a TV the user tucks
+   * away pauses the song, and anything that starts playing brings the TV back first.
+   *
    * @param {object} options
-   * @param {{mountElement: HTMLElement, show: (status: string) => void, hide: () => void}} options.tv
+   * @param {object} options.tv the on-screen TV (see TvPanel)
+   * @param {HTMLElement} options.tv.mountElement
+   * @param {(status: string) => void} options.tv.show brings the TV into view with a status line
+   * @param {() => void} options.tv.hide puts it away for good, when nothing plays from YouTube
+   * @param {() => void} [options.tv.reveal] brings back a TV the user tucked away
+   * @param {boolean} [options.tv.isTucked] whether the user has tucked it away
+   * @param {(callback: () => void) => void} [options.tv.onTuck] hears the user tuck it away
+   * @param {(callback: () => void) => void} [options.tv.onUntuck] hears the user bring it back
    * @param {typeof findVideosOnServer} [options.findVideos]
    * @param {typeof createYouTubePlayer} [options.createPlayer]
    */
@@ -65,6 +77,14 @@ export class YouTubePlayback {
     this.#tv = tv;
     this.#findVideos = findVideos;
     this.#createPlayer = createPlayer;
+    tv.onTuck?.(() => {
+      this.#resumeOnReturn = this.#isPlaying();
+      this.#player?.pauseVideo();
+    });
+    tv.onUntuck?.(() => {
+      if (this.#resumeOnReturn) this.#player?.playVideo();
+      this.#resumeOnReturn = false;
+    });
   }
 
   onState(callback) {
@@ -90,8 +110,13 @@ export class YouTubePlayback {
 
   async toggle() {
     if (!this.#player || this.#videos.length === 0) return;
-    if (this.#isPlaying()) this.#player.pauseVideo();
-    else this.#player.playVideo();
+    if (this.#isPlaying()) {
+      this.#player.pauseVideo();
+      return;
+    }
+    this.#tv.reveal?.(); // it can't play out of sight
+    this.#resumeOnReturn = false;
+    this.#player.playVideo();
   }
 
   next() {
@@ -145,8 +170,9 @@ export class YouTubePlayback {
     this.#started = false;
     this.#pendingSeekMs = null;
     this.#playerState = -1;
+    this.#resumeOnReturn = false;
     this.#player?.pauseVideo(); // the last song shouldn't play on while the next is found
-    this.#tv.show(`Finding “${this.#track.title}” on YouTube…`);
+    this.#tv.show(`Finding “${this.#track.title}” on YouTube…`); // which brings back a tucked TV
     this.#emitState();
 
     let videos;
@@ -214,6 +240,9 @@ export class YouTubePlayback {
     // Events from the last song can still arrive while the next is being found.
     if (this.#videos.length === 0) return;
     this.#playerState = state;
+    // Everything that starts a song brings the TV back first, so this is only a late event
+    // from before it was tucked away. The user asked for it out of sight, so it pauses again.
+    if ((state === PLAYING || state === BUFFERING) && this.#tv.isTucked) this.#player.pauseVideo();
     if (state === PLAYING) {
       this.#started = true;
       this.#skippedInARow = 0;

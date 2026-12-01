@@ -57,6 +57,10 @@ The key stays on the server, which searches YouTube for each song. Only the vide
 - **Ads** play as they would on YouTube.
 - **Use `localhost`:** YouTube refuses to play music videos, with error 150, on a page opened at an IP address such as `127.0.0.1`. The server sends you to `localhost` for this reason. A deployed site with a real domain name isn't affected.
 - **The on-screen TV** stays visible, at least 200 × 200 pixels and uncovered, while a song is loaded, as YouTube's rules for embedded players require. The song panel moves below it. Its line underneath shows which video is playing, so a wrong match is easy to spot.
+- **Making the TV smaller or hiding it:** the buttons under the screen do this.
+  - **Smaller** shrinks it to 200 × 200, the least YouTube allows, while the music keeps playing. **Bigger** undoes it. The size is remembered in this browser.
+  - **Hide** puts the TV away and pauses the song, because YouTube doesn't allow its videos to play out of sight. **Show TV** in the top bar brings it back, and carries on with the song if it was playing.
+  - Anything that starts a song while the TV is hidden brings the TV back first: pressing play, choosing a record, the next song starting, or someone choosing **Play for all** or **Resume for all**.
 - **The TV in the room** hangs on the far wall above the plaques. It shows the cover, title and artist of whatever is playing, from either service. It can't show the video itself, because browsers don't let a page read the picture from another site's player.
 - **Next and previous** move through the whole playlist, or through the shelf for Liked Songs, Your Top Songs and Suggested For You. At the end of the list, playback stops. A song with no playable video is skipped when the list reaches it, but not when you chose it yourself.
 - **The demo room stays silent:** its songs are invented, so there's nothing to find on YouTube.
