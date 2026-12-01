@@ -35,7 +35,9 @@
       <!-- While the TV is hidden. Kept out of the ⋯ menu, as it's the way to get the song back. -->
       <button id="tv-show" class="pill-button" type="button" title="Show the TV, and carry on with the song if it was playing" hidden>Show TV</button>
       <!-- On small screens these fold into the ⋯ menu. Elsewhere the menu box is invisible and they sit in the bar. -->
-      <button id="menu-toggle" class="pill-button menu-toggle" type="button" aria-expanded="false" aria-controls="top-menu" aria-label="More options">⋯</button>
+      <button id="menu-toggle" class="pill-button menu-toggle" type="button" aria-expanded="false" aria-controls="top-menu" aria-label="More options">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+      </button>
       <div id="top-menu" class="top-menu">
         <button id="source-toggle" class="pill-button" type="button" hidden>
           <span class="source-prefix">Play from: </span><span id="source-name">Spotify</span>
@@ -53,7 +55,9 @@
     </nav>
 
     <aside id="song-panel" class="song-panel" aria-label="Song information" hidden>
-      <button id="song-close" class="icon-button song-close" type="button" aria-label="Close song information">✕</button>
+      <button id="song-close" class="icon-button song-close" type="button" aria-label="Close song information">
+        <svg class="icon icon-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
+      </button>
       <img id="song-art" class="song-art" alt="" width="640" height="640" />
       <h2 id="song-title" class="song-title"></h2>
       <dl class="song-details">
@@ -80,11 +84,20 @@
             <span id="now-artist"></span>
           </div>
           <div class="now-controls">
-            <button id="now-previous" class="icon-button" type="button" aria-label="Previous song">⏮</button>
+            <!-- Icons are drawn as SVG: phones turn symbols such as ⏸ into colour emoji that ignore the button's colour. -->
+            <button id="now-previous" class="icon-button" type="button" aria-label="Previous song">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="6" width="2.5" height="12" rx="1" /><path class="icon-solid" d="M19 6.5v11L10 12z" /></svg>
+            </button>
             <button id="now-back" class="icon-button now-skip" type="button" aria-label="Back 10 seconds">−10</button>
-            <button id="now-toggle" class="icon-button now-toggle" type="button" aria-label="Pause">⏸</button>
+            <!-- Shows the pause icon, or the play icon while the button has the is-paused class. -->
+            <button id="now-toggle" class="icon-button now-toggle" type="button" aria-label="Pause">
+              <svg class="icon icon-pause" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="5.5" width="4" height="13" rx="1" /><rect x="13.5" y="5.5" width="4" height="13" rx="1" /></svg>
+              <svg class="icon icon-play" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="icon-solid" d="M8.5 5.5v13L19 12z" /></svg>
+            </button>
             <button id="now-forward" class="icon-button now-skip" type="button" aria-label="Forward 10 seconds">+10</button>
-            <button id="now-next" class="icon-button" type="button" aria-label="Next song">⏭</button>
+            <button id="now-next" class="icon-button" type="button" aria-label="Next song">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="icon-solid" d="M5 6.5v11l9-5.5z" /><rect x="16.5" y="6" width="2.5" height="12" rx="1" /></svg>
+            </button>
             <button id="now-for-all" class="now-for-all" type="button" hidden>Pause for all</button>
           </div>
           <label class="now-volume">

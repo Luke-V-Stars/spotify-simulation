@@ -159,6 +159,32 @@ button:disabled {
   background: rgba(232, 189, 120, 0.16);
 }
 
+/*
+ * SVG icons, in the colour of the button they're in. Symbol characters such as ⏸ would be
+ * simpler, but phones draw them as colour emoji, which ignore the button's colour.
+ */
+.icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
+/* A thin rounded outline softens the triangles' points to match the rounded bars. */
+.icon-solid {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+/* Drawn as lines, not shapes. */
+.icon-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
 /* Top bar */
 
 .top-bar {
@@ -615,6 +641,16 @@ html.tv-small .tv-status {
   background: var(--gold-strong);
 }
 
+/* Pause while playing; play while paused (nowPlayingBar.js sets is-paused). */
+.now-toggle .icon-play,
+.now-toggle.is-paused .icon-pause {
+  display: none;
+}
+
+.now-toggle.is-paused .icon-play {
+  display: block;
+}
+
 .now-volume input {
   width: 92px;
   accent-color: var(--gold);
@@ -811,12 +847,11 @@ html.tv-small .tv-status {
 
   /* The less-used top bar buttons fold into a menu at the right. */
   .menu-toggle {
-    display: block;
+    display: grid;
+    place-items: center;
     order: 1;
     margin-left: auto;
-    padding-inline: 14px;
-    font-size: 18px;
-    line-height: 1;
+    padding-inline: 12px;
   }
 
   .top-menu {

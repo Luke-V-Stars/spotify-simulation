@@ -75,7 +75,8 @@ export class NowPlayingBar {
     if (state.artUrl) this.#art.src = state.artUrl;
     else this.#art.removeAttribute('src');
 
-    this.#toggle.textContent = state.paused ? '▶' : '⏸';
+    // The button holds both icons and the stylesheet shows one, so its contents are never replaced.
+    this.#toggle.classList.toggle('is-paused', state.paused);
     this.#toggle.setAttribute('aria-label', state.paused ? 'Play' : 'Pause');
 
     this.#seek.max = state.durationMs;

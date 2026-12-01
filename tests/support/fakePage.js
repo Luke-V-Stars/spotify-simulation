@@ -6,9 +6,26 @@
  * It sets globals, which is safe because node --test runs each test file in its own process.
  */
 
+/** Just enough of an element's classList to remember which classes are set. */
+function fakeClassList() {
+  const names = new Set();
+  return {
+    add: (...added) => added.forEach((name) => names.add(name)),
+    remove: (...removed) => removed.forEach((name) => names.delete(name)),
+    toggle(name, force) {
+      const on = force ?? !names.has(name);
+      if (on) names.add(name);
+      else names.delete(name);
+      return on;
+    },
+    contains: (name) => names.has(name),
+  };
+}
+
 /** A stand-in for a page element, which remembers listeners so a test can fire events. */
 function fakeElement() {
   const listeners = {};
+  const attributes = new Map();
   return {
     hidden: true,
     open: false,
@@ -18,10 +35,11 @@ function fakeElement() {
     returnValue: '',
     src: '',
     alt: '',
-    classList: { add() {}, remove() {}, toggle() {} },
+    classList: fakeClassList(),
     style: { setProperty() {} },
-    setAttribute() {},
-    removeAttribute() {},
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    getAttribute: (name) => attributes.get(name) ?? null,
+    removeAttribute: (name) => attributes.delete(name),
     showModal() {
       this.open = true;
     },

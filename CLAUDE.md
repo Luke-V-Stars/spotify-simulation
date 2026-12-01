@@ -26,7 +26,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - `remote.js` holds the rules for tunnel visitors, and `tunnel.js` starts cloudflared for `npm run share`.
 - `public/js/main.js` is the composition root. Modules only know each other through the interfaces passed in there.
 - `public/js/{auth,spotify,youtube,playback,scene,bookshelves,vinyl,interactions,ui}/` contain the feature modules.
-- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`, `touchControls.test.js`, `touchHint.test.js`, `tvPanel.test.js`.
+- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`, `touchControls.test.js`, `touchHint.test.js`, `tvPanel.test.js`, `nowPlayingBar.test.js`.
   - `support/fakePage.js` (`installFakePage()`) stubs `document`/`window` so page modules run under Node. Install it before a dynamic `import()` of the module, since some (like `toast.js`) look up elements as they load. Tests using it get files of their own, because the globals must not reach other tests (each test file runs in its own process). It's outside the `tests/*.test.js` glob, so it isn't run as a test.
   - `sharedRoom.test.js` drives `SharedRoom` with the fake page, `t.mock.timers` and an injected `createClient`.
 
@@ -65,6 +65,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - WebGL 2 only promises 256 texture-array layers (many phones), and desktops usually allow 2048. Both texture arrays respect the limit: covers in `vinylRecords.js` and shelf names through `labelLayers()` in `bookshelfGenerator.js` (layer 0 blank; shelves past the limit get a plain header).
   - YouTube reports BUFFERING (not paused, at 0:00) before PLAYING, and `seekTo` can't work until it plays. So `YouTubePlayback` keeps a seek asked for before the video starts (`#pendingSeekMs`) and does it on the first PLAYING. Without that, a latecomer's line-up seek was dropped and never retried. Demo rooms are silent, so browser checks in them never showed it.
   - Chrome's back/forward cache keeps a left page's WebSocket open, so `SharedRoom` suspends the client on `pagehide` and resumes on `pageshow` when `persisted`.
+  - **Phones draw symbol characters such as ⏸ ▶ ⏮ ⏭ as colour emoji**, which ignore the button's colour, because their fonts have no plain version and fall back to the emoji font. Windows (and so headless Chrome here, even emulating a phone) draws them plainly, so checks can't show it. Button icons are inline SVGs (`.icon`, `fill: currentColor`, `aria-hidden`). Don't put symbol characters in buttons. The play/pause button holds both icons, and `NowPlayingBar` toggles `is-paused` rather than setting `textContent`, which would wipe them.
 - **Phone layout (2026-12-01):**
   - One media query, `(max-width: 640px), (max-height: 500px) and (orientation: landscape)`, defines the phone layout in `styles.css`. `PHONE_LAYOUT` in `public/js/ui/layout.js` must match it.
   - Panels are placed with variables: `--inset-*` (the edge gap plus `env(safe-area-inset-*)`), `--top-clear` (below the top bar), `--vh` (`100dvh` where supported). The song panel fills `--sheet-top` to `--sheet-bottom`, which the `has-tv` / `has-now-playing` body classes set. Change those variables, not fixed pixel offsets, or panels will run under the TV.
@@ -149,6 +150,8 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-12-01, SVG icons:** The user saw the pause button as an emoji on their phone. Replaced ⏮ ⏸ ▶ ⏭ ✕ ⋯ with inline SVG icons (see browser-only bugs). The fake page's `classList` and attributes now remember what's set. The new `nowPlayingBar.test.js` failed against the old code. Checked visually in headless Chrome, but not yet on a real phone. Tests: 297 passing.
 
 - **2026-12-01, smaller and hidden TV:** Added Smaller (200×200) and Hide (pauses) to the YouTube TV, with Show TV in the top bar (see YouTube's on-screen TV). The 5 new YouTube tests failed against the old `youtubePlayback.js`. Headless Chrome at 4 phone sizes and desktop: a 200×200 player when smaller, no overlaps, and Show TV only while hidden. The demo never shows the TV, so the script imported `/js/ui/tvPanel.js` into the page (`tv-check.mjs` in that session's scratchpad). Tests: 296 passing.
 
