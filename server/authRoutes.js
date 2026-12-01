@@ -9,7 +9,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { requestOrigin } from './config.js';
-import { isRemote } from './remote.js';
+import { isAllowedOrigin, isRemote } from './remote.js';
 
 const AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const LOGOUT_URL = 'https://accounts.spotify.com/en/logout';
@@ -41,10 +41,23 @@ function parseCookies(header = '') {
   for (const part of header.split(';')) {
     const separator = part.indexOf('=');
     if (separator > 0) {
-      cookies[part.slice(0, separator).trim()] = decodeURIComponent(part.slice(separator + 1).trim());
+      cookies[part.slice(0, separator).trim()] = decodeCookieValue(part.slice(separator + 1).trim());
     }
   }
   return cookies;
+}
+
+/**
+ * A cookie's value, decoded if it's percent-encoded. Browsers send localhost's cookies to
+ * every port, so other apps' cookies arrive here too, and theirs may not be encoded at all,
+ * such as "50%". Those are kept as they are rather than failing the request.
+ */
+function decodeCookieValue(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 /** Whether the request carries a Spotify session. It isn't checked with Spotify, so it's a cheap gate, not proof. */
@@ -266,7 +279,12 @@ export function createAuthRoutes(config, fetchImpl = fetch) {
     } else if (method === 'GET' && pathname === '/auth/token') {
       await handleToken(req, res);
     } else if (method === 'POST' && pathname === '/auth/logout') {
-      sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookie(REFRESH_COOKIE) });
+      // Browsers send Origin on POST. Another site's page can't sign the user out with a hidden form.
+      if (req.headers.origin && !isAllowedOrigin(req.headers.origin, config)) {
+        sendJson(res, 403, { error: 'Sign out from the room itself.' });
+      } else {
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookie(REFRESH_COOKIE) });
+      }
     } else {
       return false;
     }

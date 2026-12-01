@@ -22,6 +22,10 @@ test('every song lands on exactly one shelf, in order, and no shelf exceeds 50',
   assert.deepEqual(planned.flatMap((shelf) => shelf.tracks.map((track) => track.i)), Array.from({ length: 137 }, (_, i) => i));
 });
 
+test('each shelf knows where its first song is in the playlist', () => {
+  assert.deepEqual(planBookshelves([playlistOf(137), playlistOf(3)]).map((shelf) => shelf.firstTrack), [0, 50, 100, 0]);
+});
+
 test('overflow shelves are labelled with their part; single shelves are not', () => {
   assert.equal(planBookshelves([playlistOf(51)])[1].label, 'P (2/2)');
   assert.equal(planBookshelves([playlistOf(50)])[0].label, 'P');

@@ -4,9 +4,11 @@
  * served out of node_modules at the paths mapped by the import map in index.html.
  */
 
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { pipeline } from 'node:stream';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAuthRoutes } from './authRoutes.js';
@@ -46,7 +48,9 @@ function resolveStaticPath(pathname) {
   return filePath.startsWith(directory + sep) ? filePath : null;
 }
 
-async function serveStatic(req, res, pathname) {
+const notFound = (res) => res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+
+async function serveStatic(req, res, pathname, openFile) {
   let decodedPath;
   try {
     decodedPath = decodeURIComponent(pathname);
@@ -59,8 +63,21 @@ async function serveStatic(req, res, pathname) {
   const contentType = filePath && CONTENT_TYPES[extname(filePath)];
   const fileInfo = contentType && (await stat(filePath).catch(() => null));
   if (!fileInfo?.isFile()) {
-    res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+    notFound(res);
     return;
+  }
+
+  // Opened before answering, so a file that can't be read after all (renamed since the
+  // check, or locked by another program on Windows) gets a 404 rather than half an answer.
+  let stream = null;
+  if (req.method !== 'HEAD') {
+    stream = openFile(filePath);
+    try {
+      await once(stream, 'open');
+    } catch {
+      notFound(res);
+      return;
+    }
   }
 
   res.writeHead(200, {
@@ -74,8 +91,13 @@ async function serveStatic(req, res, pathname) {
     // Other sites can't show the room inside a frame and trick people into clicking it.
     'Content-Security-Policy': "frame-ancestors 'none'",
   });
-  if (req.method === 'HEAD') res.end();
-  else createReadStream(filePath).pipe(res);
+  if (!stream) {
+    res.end();
+    return;
+  }
+  // A read failing partway can only end this answer early: pipeline closes both streams.
+  // Unlike pipe(), it never leaves a stream's error unhandled, which would stop the server.
+  pipeline(stream, res, () => {});
 }
 
 function sendJson(res, status, body) {
@@ -102,12 +124,18 @@ async function handleYouTubeMatch(res, url, findVideos) {
 /**
  * @param {ReturnType<import('./config.js').loadConfig>} config
  * @param {typeof fetch} [fetchImpl] injectable so tests never reach Spotify or YouTube
- * @param {{matchCache?: MatchCache, rooms?: RoomRegistry, now?: () => number}} [options]
+ * @param {{matchCache?: MatchCache, rooms?: RoomRegistry, now?: () => number, openFile?: typeof createReadStream}} [options]
+ *   openFile is injectable so tests can make reading a page fail
  */
 export function createApp(
   config,
   fetchImpl = fetch,
-  { matchCache = new MatchCache({ filePath: MATCH_CACHE_PATH }), rooms = new RoomRegistry(), now = Date.now } = {},
+  {
+    matchCache = new MatchCache({ filePath: MATCH_CACHE_PATH }),
+    rooms = new RoomRegistry(),
+    now = Date.now,
+    openFile = createReadStream,
+  } = {},
 ) {
   const handleAuthRoute = createAuthRoutes(config, fetchImpl);
   const findVideos = createYouTubeMatcher(config, { cache: matchCache, fetchImpl });
@@ -139,7 +167,7 @@ export function createApp(
           res.writeHead(302, { Location: `${config.appOrigin}${req.url}`, 'Cache-Control': 'no-store' }).end();
           return;
         }
-        await serveStatic(req, res, url.pathname);
+        await serveStatic(req, res, url.pathname, openFile);
       } else {
         res.writeHead(405).end('Method not allowed');
       }

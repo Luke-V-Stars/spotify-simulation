@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { SharedSong } from '../public/js/multiplayer/listenTogether.js';
 import { PlaybackSwitch, SPOTIFY, YOUTUBE } from '../public/js/playback/playbackSwitch.js';
 import { matchQuery } from '../public/js/youtube/videoMatcher.js';
 import { YouTubePlayback } from '../public/js/youtube/youtubePlayback.js';
@@ -213,6 +214,7 @@ test('matches are saved to disk, survive a restart, and expire after 30 days', a
 
 const PLAYING = 1;
 const PAUSED = 2;
+const BUFFERING = 3;
 const ENDED = 0;
 
 const song = (n, extra = {}) => ({
@@ -375,12 +377,62 @@ test('seeking reports the new position at once; volume is kept for the player', 
   await h.playback.playTrack(song(1), null, [song(1)]);
   assert.deepEqual(h.calls.find(([name]) => name === 'volume'), ['volume', 25]);
 
-  await h.playback.seek(30_000);
-  assert.equal(h.calls.some(([name]) => name === 'seek'), false, 'nothing to seek before the video starts');
   h.fire(PLAYING);
   await h.playback.seek(30_000);
   assert.deepEqual(h.calls.at(-1), ['seek', 30]);
   assert.equal(h.states.at(-1).positionMs, 30_000);
+});
+
+test('a seek while the video is still loading is done as soon as it starts playing', async () => {
+  const h = youtubeHarness();
+  await h.playback.playTrack(song(1), null, [song(1)]);
+  // YouTube reports buffering first: the song looks like it's playing, from 0:00.
+  h.fire(BUFFERING);
+  assert.equal(h.states.at(-1).paused, false);
+  assert.equal(h.states.at(-1).positionMs, 0);
+
+  await h.playback.seek(60_000); // such as joining a shared song a minute in
+  assert.equal(h.calls.some(([name]) => name === 'seek'), false, 'the player can\'t seek yet');
+  assert.equal(h.states.at(-1).positionMs, 60_000, 'the player bar shows where it\'s going');
+  h.fire(BUFFERING);
+  assert.equal(h.states.at(-1).positionMs, 60_000, 'and keeps showing it while loading');
+
+  h.fire(PLAYING);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'seek'), [['seek', 60]]);
+  assert.equal(h.states.at(-1).positionMs, 60_000);
+  h.fire(PAUSED);
+  h.fire(PLAYING);
+  assert.equal(h.calls.filter(([name]) => name === 'seek').length, 1, 'only once');
+});
+
+test('a seek waiting for one song isn\'t done on the next', async () => {
+  const h = youtubeHarness();
+  await h.playback.playTrack(song(1), null, [song(1), song(2)]);
+  await h.playback.seek(60_000);
+  await h.playback.playTrack(song(2), null, [song(1), song(2)]);
+  h.fire(PLAYING);
+  assert.equal(h.calls.some(([name]) => name === 'seek'), false);
+
+  await h.playback.seek(30_000);
+  h.playback.stop();
+  await h.playback.playTrack(song(2), null, [song(2)]);
+  h.fire(PLAYING);
+  assert.equal(h.calls.filter(([name]) => name === 'seek').length, 1, 'only the seek made after it started');
+});
+
+test('a player joining a shared song partway through lines up with the room on YouTube', async () => {
+  const h = youtubeHarness();
+  const follow = new SharedSong();
+  follow.update('play', { id: 1, uri: song(1).uri, paused: false, durationMs: 200_000, positionMs: () => 60_000 });
+  // Wired as openRoom in main.js does: each state is checked, and a seek is carried out.
+  h.playback.onState((state) => {
+    const step = follow.check(state);
+    if (step?.type === 'seek') h.playback.seek(step.positionMs);
+  });
+  await h.playback.playTrack(song(1), null, [song(1)]);
+  h.fire(BUFFERING);
+  h.fire(PLAYING);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'seek'), [['seek', 60]]);
 });
 
 test('stopping puts the TV away and reports that nothing is playing', async () => {

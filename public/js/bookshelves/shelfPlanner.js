@@ -7,7 +7,8 @@ import { MAX_RECORDS_PER_SHELF } from './shelfGeometry.js';
 
 /**
  * @param {Array<{name: string, tracks: object[]}>} playlists
- * @returns {Array<{playlist: object, part: number, partCount: number, label: string, tracks: object[]}>}
+ * @returns {Array<{playlist: object, part: number, partCount: number, firstTrack: number, label: string, tracks: object[]}>}
+ *   firstTrack is where the shelf's first song is in its playlist
  */
 export function planBookshelves(playlists, maxRecords = MAX_RECORDS_PER_SHELF) {
   const shelves = [];
@@ -19,6 +20,7 @@ export function planBookshelves(playlists, maxRecords = MAX_RECORDS_PER_SHELF) {
         playlist,
         part: part + 1,
         partCount,
+        firstTrack: part * maxRecords,
         label: partCount > 1 ? `${playlist.name} (${part + 1}/${partCount})` : playlist.name,
         tracks: playlist.tracks.slice(part * maxRecords, (part + 1) * maxRecords),
       });

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { createReadStream } from 'node:fs';
 import { request } from 'node:http';
+import { Readable } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { createApp } from '../server/app.js';
 import { SCOPES } from '../server/authRoutes.js';
@@ -40,9 +42,9 @@ after(() => server.close());
  * Requests a path from the test server, by default as the room's host (localhost).
  * fetch() forbids overriding Host, so this uses node:http and wraps the result in a Response.
  */
-function get(path, cookie, { host = `localhost:${TEST_PORT}`, method = 'GET' } = {}) {
+function get(path, cookie, { host = `localhost:${TEST_PORT}`, method = 'GET', headers: extraHeaders = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { host, ...(cookie ? { cookie } : {}) };
+    const headers = { host, ...(cookie ? { cookie } : {}), ...extraHeaders };
     request({ host: '127.0.0.1', port: TEST_PORT, path, method, headers }, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
@@ -240,6 +242,65 @@ test('logout requires POST and clears the cookie', async () => {
   assert.equal((await get('/auth/logout')).status, 404);
   const response = await fetch(`${ORIGIN}/auth/logout`, { method: 'POST' });
   assert.equal(cookiesFrom(response).sp_refresh, '');
+});
+
+test('another site\'s page can\'t sign the user out', async () => {
+  const logout = (origin) => get('/auth/logout', 'sp_refresh=refresh-1', { method: 'POST', headers: { origin } });
+  const foreign = await logout('https://another-site.example');
+  assert.equal(foreign.status, 403);
+  assert.deepEqual(foreign.headers.getSetCookie(), [], 'the session is kept');
+  const own = await logout(APP_ORIGIN);
+  assert.equal(own.status, 200);
+  assert.equal(cookiesFrom(own).sp_refresh, '');
+});
+
+test('a cookie another app on localhost left unencoded doesn\'t break sign-in', async () => {
+  // Browsers send localhost's cookies to every port, so other apps' cookies arrive here too.
+  const status = await get('/auth/status', 'other_app=50%; sp_refresh=refresh-1');
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).authenticated, true);
+
+  tokenResponse = { status: 200, body: { access_token: 'access-1', expires_in: 3600 } };
+  const token = await get('/auth/token', 'theme=%E0%A4%A; sp_refresh=refresh-1');
+  assert.equal(token.status, 200);
+  assert.equal(lastTokenRequest.params.refresh_token, 'refresh-1');
+});
+
+test('a page that can\'t be read gets a 404 or is cut short, and the server carries on', async () => {
+  let failure = 'open';
+  /** Reads files for real, unless the test makes opening or reading fail, as a locked file would. */
+  const openFile = (filePath) => {
+    if (!failure) return createReadStream(filePath);
+    const stream = new Readable({ read() {} });
+    if (failure === 'open') {
+      process.nextTick(() => stream.destroy(Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' })));
+    } else {
+      process.nextTick(() => {
+        stream.emit('open');
+        stream.push('<!doctype html>');
+        setImmediate(() => stream.destroy(new Error('read failed')));
+      });
+    }
+    return stream;
+  };
+  const app = createApp(config, fakeFetch, { matchCache: new MatchCache({ filePath: null }), openFile });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const page = `http://127.0.0.1:${app.address().port}/`;
+  try {
+    assert.equal((await fetch(page)).status, 404, 'a file that won\'t open');
+    failure = 'read';
+    await assert.rejects(
+      fetch(page).then((response) => response.text()),
+      'a file that fails partway ends the answer early',
+    );
+    failure = null;
+    const working = await fetch(page);
+    assert.equal(working.status, 200, 'still serving');
+    assert.match(await working.text(), /<html/i);
+  } finally {
+    app.closeAllConnections();
+    app.close();
+  }
 });
 
 test('status never reveals secrets', async () => {

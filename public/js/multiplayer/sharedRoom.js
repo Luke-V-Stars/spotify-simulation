@@ -63,7 +63,9 @@ function forgetHosting() {
 /**
  * What the room needs from the record player.
  * @typedef {object} RoomMusic
- * @property {(shared: boolean) => void} setShared whether the "for all" buttons can be offered
+ * @property {(shared: boolean) => void} setShared whether the "for all" buttons can be offered. False
+ *   while reconnecting too, which keeps following the shared song.
+ * @property {() => void} leave this player left the room for good, so stop following its song
  * @property {(callback: (request: {type: 'play', shelf: string, slot: number, uri: string} | {type: 'pause'|'resume', id: number}) => void) => void} onRequest
  *   gives music the way to ask the room to play, pause or resume for everyone
  * @property {(action: 'play'|'pause'|'resume'|'sync', song: object, details: SongDetails) => void} song
@@ -77,7 +79,7 @@ function forgetHosting() {
  */
 
 /** For a room without music, such as in tests. */
-const NO_MUSIC = { setShared() {}, onRequest() {}, song() {}, realign() {} };
+const NO_MUSIC = { setShared() {}, leave() {}, onRequest() {}, song() {}, realign() {} };
 
 /**
  * Where invite links point, and whether they only work on this computer.
@@ -101,6 +103,7 @@ export class SharedRoom {
   #busy = false;
   #music;
   #inviteOrigin;
+  #createClient;
   #clock = new ServerClock();
   /** Timers for asking the server its time again after joining. */
   #clockChecks = [];
@@ -118,13 +121,24 @@ export class SharedRoom {
    * @param {string} options.homeUrl where the address bar goes on leaving a room
    * @param {RoomMusic} [options.music]
    * @param {InviteOrigin} [options.inviteOrigin] where invite links point, such as the public address while sharing
+   * @param {(options: object) => RoomClient} [options.createClient] injectable so tests need no real socket
    */
-  constructor({ sceneManager, joinCode = null, hosting = null, library = null, homeUrl, music = NO_MUSIC, inviteOrigin = THIS_PAGE }) {
+  constructor({
+    sceneManager,
+    joinCode = null,
+    hosting = null,
+    library = null,
+    homeUrl,
+    music = NO_MUSIC,
+    inviteOrigin = THIS_PAGE,
+    createClient = (options) => new RoomClient(options),
+  }) {
     this.#sceneManager = sceneManager;
     this.#library = library;
     this.#homeUrl = homeUrl;
     this.#music = music;
     this.#inviteOrigin = inviteOrigin;
+    this.#createClient = createClient;
     music.onRequest((request) => {
       if (!this.#client?.sendSong(request)) showToast('You\'re not connected to the room right now, so nobody else would hear it.');
     });
@@ -194,7 +208,7 @@ export class SharedRoom {
   }
 
   #join(code, name, hostKey = null) {
-    const client = new RoomClient({ code, name, hostKey, getPose: () => this.#pose() });
+    const client = this.#createClient({ code, name, hostKey, getPose: () => this.#pose() });
     this.#client = client;
     this.#setLink(code);
     this.#button.showBusy('Joining…');
@@ -238,6 +252,7 @@ export class SharedRoom {
     });
     client.on('status', ({ state, message }) => {
       if (state === 'reconnecting') {
+        // Still following the shared song: the welcome on reconnecting catches up with it.
         this.#music.setShared(false);
         this.#button.showBusy('Reconnecting…');
         showToast('Lost the connection to the room. Reconnecting…');
@@ -284,6 +299,10 @@ export class SharedRoom {
     this.#client?.close();
     this.#client = null;
     this.#music.setShared(false);
+    this.#music.leave();
+    // Another room numbers its songs from 1 too, so this one's mustn't be taken for its.
+    this.#song = null;
+    this.#playerId = null;
     this.#names.clear();
     this.#avatars.reset([]);
     this.#button.showIdle();

@@ -56,14 +56,17 @@ export class ServerClock {
 export const sharedPosition = (song, clock) => (song.paused ? song.positionMs : clock.since(song.at));
 
 /**
- * The record a shared song refers to: the one on the same shelf and in the same place,
+ * The record a shared song refers to: the one in the same playlist and in the same place,
  * or any copy of the song if the room somehow differs.
- * @param {Array<{track: {uri: string}, shelf: {playlist: {id: string}}, slot: number}>} records
+ *
+ * `slot` is the record's place in its whole playlist (`record.place`), not on its shelf: a
+ * long playlist fills several shelves, and each shelf's places start again from 0.
+ * @param {Array<{track: {uri: string}, shelf: {playlist: {id: string}}, place: number}>} records
  * @param {{shelf: string, slot: number, uri: string}} song
  */
 export function findSharedRecord(records, { shelf, slot, uri }) {
   return (
-    records.find((record) => record.slot === slot && record.shelf.playlist.id === shelf && record.track.uri === uri) ??
+    records.find((record) => record.place === slot && record.shelf.playlist.id === shelf && record.track.uri === uri) ??
     records.find((record) => record.track.uri === uri) ??
     null
   );

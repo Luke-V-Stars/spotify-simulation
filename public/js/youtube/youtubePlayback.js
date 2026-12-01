@@ -44,6 +44,12 @@ export class YouTubePlayback {
   #playerState = -1;
   /** Whether the current video has started, so the player's time and duration are its own. */
   #started = false;
+  /**
+   * Where to go once the video starts, for a seek asked for while it was still loading.
+   * YouTube reports buffering before playing, and a player joining a shared song partway
+   * through is asked to move during that time, when the player can't seek yet.
+   */
+  #pendingSeekMs = null;
   /** Bumped for every song, so a slow search for an earlier song is ignored. */
   #request = 0;
   #skippedInARow = 0;
@@ -99,7 +105,13 @@ export class YouTubePlayback {
   }
 
   async seek(positionMs) {
-    if (!this.#started) return;
+    if (!this.#track) return;
+    if (!this.#started) {
+      // Done once the video starts playing (see #handleStateChange).
+      this.#pendingSeekMs = positionMs;
+      this.#emitState(positionMs);
+      return;
+    }
     this.#player.seekTo(positionMs / 1000, true);
     // The player reports no state change for a seek, so report the new position here.
     this.#emitState(positionMs);
@@ -118,6 +130,7 @@ export class YouTubePlayback {
     this.#index = -1;
     this.#track = null;
     this.#videos = [];
+    this.#pendingSeekMs = null;
     this.#tv.hide();
     this.#emitState();
   }
@@ -130,6 +143,7 @@ export class YouTubePlayback {
     this.#videos = [];
     this.#videoIndex = 0;
     this.#started = false;
+    this.#pendingSeekMs = null;
     this.#playerState = -1;
     this.#player?.pauseVideo(); // the last song shouldn't play on while the next is found
     this.#tv.show(`Finding “${this.#track.title}” on YouTube…`);
@@ -208,6 +222,14 @@ export class YouTubePlayback {
       this.#playOn();
       return;
     }
+    if (this.#started && this.#pendingSeekMs !== null) {
+      const positionMs = this.#pendingSeekMs;
+      this.#pendingSeekMs = null;
+      this.#player.seekTo(positionMs / 1000, true);
+      // The player's own time still says where it started until the seek lands.
+      this.#emitState(positionMs);
+      return;
+    }
     this.#emitState();
   }
 
@@ -247,7 +269,7 @@ export class YouTubePlayback {
         artUrl: track.artThumbUrl ?? null,
         paused: !this.#isPlaying(),
         contextUri: this.#playlist?.uri ?? null,
-        positionMs: positionMs ?? (this.#started ? this.#player.getCurrentTime() * 1000 : 0),
+        positionMs: positionMs ?? (this.#started ? this.#player.getCurrentTime() * 1000 : (this.#pendingSeekMs ?? 0)),
         // The video's own length, once known: it can differ a little from Spotify's.
         durationMs: videoDurationMs > 0 ? videoDurationMs : track.durationMs,
       };

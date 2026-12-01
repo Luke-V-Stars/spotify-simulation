@@ -144,7 +144,8 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
     if (shared && (!record || record.track.uri === shared.uri)) {
       requestForAll({ type: shared.paused ? 'resume' : 'pause', id: shared.id });
     } else if (record) {
-      requestForAll({ type: 'play', shelf: record.shelf.playlist.id, slot: record.slot, uri: record.track.uri });
+      // Its place in the whole playlist, which may fill several shelves (see findSharedRecord).
+      requestForAll({ type: 'play', shelf: record.shelf.playlist.id, slot: record.place, uri: record.track.uri });
     }
   };
 
@@ -248,10 +249,12 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
   const music = {
     setShared: (shared) => {
       inRoom = shared;
-      if (!shared) sharedSong.leave();
       songPanel.setShared(shared);
       refreshForAll();
     },
+    // Only on leaving the room for good. A dropped connection keeps following the shared
+    // song, so a pause or resume heard after reconnecting is still followed here.
+    leave: () => sharedSong.leave(),
     onRequest: (callback) => {
       requestForAll = callback;
     },

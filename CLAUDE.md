@@ -26,7 +26,8 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - `remote.js` holds the rules for tunnel visitors, and `tunnel.js` starts cloudflared for `npm run share`.
 - `public/js/main.js` is the composition root. Modules only know each other through the interfaces passed in there.
 - `public/js/{auth,spotify,youtube,playback,scene,bookshelves,vinyl,interactions,ui}/` contain the feature modules.
-- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`.
+- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`.
+  - `sharedRoom.test.js` drives `SharedRoom` with stub `document`/`window` globals, `t.mock.timers` and an injected `createClient`. It's a file of its own because the globals must not reach the other tests (each test file runs in its own process).
 
 ## Conventions
 
@@ -55,6 +56,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
 - **Demo mode** (`/?demo=1`) uses an invented library and stays silent, even on YouTube.
 - **Browser-only bugs Node tests can't catch:**
   - Calling a stored `setTimeout` as a method (`this.#setTimer(...)`) throws "Illegal invocation" in browsers, so wrap it in an arrow function.
+  - YouTube reports BUFFERING (not paused, at 0:00) before PLAYING, and `seekTo` can't work until it plays. So `YouTubePlayback` keeps a seek asked for before the video starts (`#pendingSeekMs`) and does it on the first PLAYING. Without that, a latecomer's line-up seek was dropped and never retried. Demo rooms are silent, so browser checks in them never showed it.
   - Chrome's back/forward cache keeps a left page's WebSocket open, so `SharedRoom` suspends the client on `pagehide` and resumes on `pageshow` when `persisted`.
 - **Join timeout is 30 s:** a busy page, such as SwiftShader building the room, can delay a socket's `open` event by 20 s or more after the server accepts it.
 - **Browser checks:** headless Chrome (`--headless=new --use-angle=swiftshader --enable-unsafe-swiftshader`) with its own `--user-data-dir` in the scratchpad renders the WebGL room. Await every CDP call (an un-awaited `Page.navigate` looked like a bug). Synthetic wheel input to a background tab can stall.
@@ -84,7 +86,7 @@ The plan had four stages. All four are built and were tested through a real Clou
      - The player bar has `#now-for-all`, shown while you're listening to the shared song.
      - Both buttons show only while connected to a room.
    - **Client → server:** `{type:'play', shelf, slot, uri}`, or `{type:'pause'|'resume', id}`.
-     - `slot` is the record's index on its shelf (`record.slot`).
+     - `slot` is the record's place in its whole **playlist** (`record.place` = `shelf.firstTrack + record.slot`), not on its shelf. A playlist over 50 songs fills several shelves, each numbered from 0, so the shelf index was ambiguous.
      - The server can't read the gzipped library, so it only checks the shape (`SONG_URI` also allows `demo:track:`).
      - There's a 1 s cooldown per player for any of the three (`PLAY_COOLDOWN_MS`).
      - A pause or resume must name the current song's `id` and the right state, so a stale click or a double click from two people does nothing.
@@ -95,7 +97,8 @@ The plan had four stages. All four are built and were tested through a real Clou
      - `SharedSong.check(state)` returns pause, resume or seek. The pending pause or resume is one-shot. `touched()` (local toggle) clears it, and `leave()` (picked another song, next or previous) stops following until the next shared play or resume.
      - It lines up (seeks) once per start or resume, when more than 2 s off.
    - **Wiring:**
-     - `openRoom` in main.js returns `{music}` (`setShared`, `onRequest`, `song(action, song, details)`, `realign`).
+     - `openRoom` in main.js returns `{music}` (`setShared`, `leave`, `onRequest`, `song(action, song, details)`, `realign`).
+     - `setShared(false)` only hides the "for all" buttons, and is also called while reconnecting. `leave()` stops following the shared song, and is called only on leaving the room for good. They used to be one call, so a dropped connection silently stopped following, and later shared pauses were ignored.
      - `SharedRoom` dedupes by song `id` after a reconnect, and sends a quiet `'sync'` if the song was paused or resumed meanwhile.
      - Resuming a song that isn't loaded here (for example, joined while paused) calls `playTrack`, then lines up.
    - Possible next step: a shared queue, or shared skip.
@@ -129,6 +132,11 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-11-30, bug sweep:**
+  - Fixed: YouTube guests never lined up with a shared song (see browser-only bugs); a dropped connection stopped following the shared song (see stage 3 wiring); a cookie that isn't percent-encoded, such as another localhost app's `50%`, made `/auth/status`, `/auth/token` and `POST /rooms` answer 500; a static file failing to open or read crashed the server (now opened before answering, then `pipeline`; `openFile` is injectable in `createApp`); the shared song's `slot` was ambiguous across a long playlist's shelves; `POST /auth/logout` accepted other sites' origins.
+  - Each new test was checked by putting its bug back in a scratch copy and seeing it fail.
+  - Tests: 267 passing.
 
 - **2026-11-30, live tunnel test:**
   - cloudflared was already installed (`C:Program Files (x86)cloudflared`, on the system PATH, but not on PATH in shells opened before it). Ran `--share` on 8899: the host in a local tab, the guest and latecomer joining through the `trycloudflare.com` address. Remote status, sign-in refusal, CSP, the public invite link, Play for all and Pause for all all worked.

@@ -9,6 +9,7 @@ import { CLOSE_CODES, ROOM_SOCKET_PATH } from '../server/multiplayer.js';
 import { cleanName, parseClientMessage, PLAY_COOLDOWN_MS, PLAYER_COLORS, randomRoomCode, ROOM_CODE_PATTERN, RoomRegistry } from '../server/rooms.js';
 import { sanitizeLibrary } from '../server/sharedLibrary.js';
 import { MatchCache } from '../server/youtubeMatches.js';
+import { planBookshelves } from '../public/js/bookshelves/shelfPlanner.js';
 import { DRIFT_LIMIT_MS, findSharedRecord, SharedSong, ServerClock, sharedPosition } from '../public/js/multiplayer/listenTogether.js';
 import { easePose, PoseThrottle } from '../public/js/multiplayer/presence.js';
 import { createRoom, fetchRoom, RoomClient } from '../public/js/multiplayer/roomClient.js';
@@ -851,13 +852,25 @@ test('a shared song is found on the same shelf and place, or any copy if the roo
   const shelfA = { playlist: { id: 'a' } };
   const shelfB = { playlist: { id: 'b' } };
   const records = [
-    { instanceId: 0, slot: 0, shelf: shelfA, track: { uri: 'spotify:track:x' } },
-    { instanceId: 1, slot: 0, shelf: shelfB, track: { uri: 'spotify:track:y' } },
-    { instanceId: 2, slot: 1, shelf: shelfB, track: { uri: 'spotify:track:x' } },
+    { instanceId: 0, place: 0, shelf: shelfA, track: { uri: 'spotify:track:x' } },
+    { instanceId: 1, place: 0, shelf: shelfB, track: { uri: 'spotify:track:y' } },
+    { instanceId: 2, place: 1, shelf: shelfB, track: { uri: 'spotify:track:x' } },
   ];
   assert.equal(findSharedRecord(records, { shelf: 'b', slot: 1, uri: 'spotify:track:x' }).instanceId, 2, 'the exact copy');
   assert.equal(findSharedRecord(records, { shelf: 'b', slot: 9, uri: 'spotify:track:x' }).instanceId, 0, 'any copy');
   assert.equal(findSharedRecord(records, { shelf: 'b', slot: 1, uri: 'spotify:track:z' }), null);
+});
+
+test('a song repeated on two shelves of one long playlist is told apart by its place in the playlist', () => {
+  // The same song first and 51st in a playlist: first on both of its shelves.
+  const playlist = { id: 'long', tracks: Array.from({ length: 60 }, (_, i) => ({ uri: i % 50 === 0 ? 'spotify:track:x' : `spotify:track:${i}` })) };
+  const records = planBookshelves([playlist]).flatMap((shelf, s) =>
+    shelf.tracks.map((track, slot) => ({ instanceId: s * 100 + slot, slot, place: shelf.firstTrack + slot, shelf, track })),
+  );
+  const second = records.find((record) => record.place === 50);
+  assert.equal(second.slot, 0, 'first on its own shelf');
+  assert.equal(findSharedRecord(records, { shelf: 'long', slot: second.place, uri: 'spotify:track:x' }), second);
+  assert.equal(findSharedRecord(records, { shelf: 'long', slot: 0, uri: 'spotify:track:x' }).instanceId, 0);
 });
 
 /** A shared song whose position is set by the test. */
