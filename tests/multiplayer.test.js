@@ -7,7 +7,7 @@ import { createApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
 import { CLOSE_CODES, ROOM_SOCKET_PATH } from '../server/multiplayer.js';
 import { cleanName, parseClientMessage, PLAY_COOLDOWN_MS, PLAYER_COLORS, randomRoomCode, ROOM_CODE_PATTERN, RoomRegistry } from '../server/rooms.js';
-import { sanitizeLibrary } from '../server/sharedLibrary.js';
+import { sanitizeLibrary, UNAVAILABLE_URI } from '../server/sharedLibrary.js';
 import { MatchCache } from '../server/youtubeMatches.js';
 import { planBookshelves } from '../public/js/bookshelves/shelfPlanner.js';
 import { DRIFT_LIMIT_MS, findSharedRecord, SharedSong, ServerClock, sharedPosition } from '../public/js/multiplayer/listenTogether.js';
@@ -395,13 +395,33 @@ test('covers must come from Spotify, and bad fields fall back rather than fail',
   assert.equal(result.name, 'Mix');
   assert.equal(result.status, 'ok');
   assert.equal(result.uri, null);
-  assert.equal(result.tracks.length, 3, 'songs that aren\'t Spotify songs are left out');
+  assert.equal(result.tracks.length, 5, 'every song keeps its place');
   assert.equal(result.tracks[0].artThumbUrl, null);
   assert.equal(result.tracks[0].artFullUrl, null, 'only https');
   assert.equal(result.tracks[0].releaseDate, null);
   assert.equal(result.tracks[0].durationMs, 0);
   assert.equal(result.tracks[1].artThumbUrl, 'https://mosaic.scdn.co/640/ab');
-  assert.equal(result.tracks[2].isLocal, true, 'a local file is known by its URI');
+  assert.equal(result.tracks[3].isLocal, true, 'a local file is known by its URI');
+  for (const index of [2, 4]) {
+    assert.equal(result.tracks[index].uri, UNAVAILABLE_URI, 'what isn\'t a Spotify song stays, unplayable');
+    assert.equal(result.tracks[index].isLocal, true);
+  }
+  assert.equal(result.tracks[2].title, 'Song', 'with what can still be shown');
+  assert.equal(result.tracks[4].title, 'Unknown title');
+});
+
+test('a local file with a long name keeps its place, so guests\' shelves match the host\'s', () => {
+  // A Japanese name is percent-encoded to 9 characters a letter, so its URI can pass the length limit.
+  const name = encodeURIComponent('戦場のメリークリスマス オリジナル・サウンドトラック 完全版');
+  const longLocal = `spotify:local:${name}:${name}:${name}:245`;
+  assert.ok(longLocal.length > 400);
+  const tracks = Array.from({ length: 51 }, (_, i) => song({ uri: i === 10 ? longLocal : `spotify:track:t${i}`, title: `Song ${i}` }));
+  const [shared] = sanitizeLibrary([shelf({ tracks })]);
+
+  assert.deepEqual(shared.tracks.map((track) => track.title), tracks.map((track) => track.title));
+  assert.equal(planBookshelves([shared]).length, planBookshelves([shelf({ tracks })]).length, 'the same shelves');
+  assert.equal(shared.tracks[10].uri, UNAVAILABLE_URI);
+  assert.equal(shared.tracks[10].isLocal, true, 'shown, but it can\'t be played');
 });
 
 test('a library that isn\'t one, or is too big, is refused', () => {

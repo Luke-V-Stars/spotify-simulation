@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { SpotifyApiClient, SpotifyApiError } from '../public/js/spotify/apiClient.js';
 import { fetchAssembledShelves, fetchLibrary, libraryFailureMessage, mapPlaylistEntry } from '../public/js/spotify/libraryService.js';
 import { DemoPlayback } from '../public/js/spotify/demoLibrary.js';
-import { mapSdkState, playbackRequest } from '../public/js/spotify/playbackService.js';
+import { mapSdkState, playbackRequest, SpotifyPlayback } from '../public/js/spotify/playbackService.js';
 import { formatDuration, formatReleaseDate } from '../public/js/ui/format.js';
 import { positionAt } from '../public/js/ui/nowPlayingBar.js';
 
@@ -338,6 +338,48 @@ test('null SDK state (playback moved elsewhere) maps to null', () => {
   assert.equal(mapSdkState(null), null);
 });
 
+/** A stand-in for the Web Playback SDK, whose player events the test fires. */
+function fakeSdk() {
+  const listeners = {};
+  return {
+    Player: class {
+      addListener(event, callback) {
+        listeners[event] = callback;
+      }
+      async connect() {
+        return true;
+      }
+      activateElement() {}
+    },
+    fire: (event, value) => listeners[event](value),
+  };
+}
+
+test('a song played while the Spotify player is reconnecting waits for it, then plays there', async () => {
+  const sdk = fakeSdk();
+  const plays = [];
+  const api = { put: async (path) => plays.push(path) };
+  const playback = new SpotifyPlayback(api, async () => 'token', { loadSdk: async () => sdk });
+  await playback.start();
+  const track = { uri: 'spotify:track:a', isLocal: false };
+
+  sdk.fire('ready', { device_id: 'first' });
+  await playback.playTrack(track, null, [track]);
+  assert.match(plays.at(-1), /device_id=first$/);
+
+  // A dropped connection: the SDK says the device is offline, then ready again with a new id.
+  sdk.fire('not_ready', { device_id: 'first' });
+  let played = false;
+  const playing = playback.playTrack(track, null, [track]).then(() => {
+    played = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(played, false, 'waits while the player is offline, rather than failing');
+  sdk.fire('ready', { device_id: 'second' });
+  await playing;
+  assert.match(plays.at(-1), /device_id=second$/);
+});
+
 test('maps the SDK position and duration', () => {
   const state = mapSdkState({
     paused: false,
@@ -356,29 +398,105 @@ test('the bar advances the position while playing, holds it when paused, and sto
   assert.equal(positionAt(state, 90_000), 60_000);
 });
 
-test('demo playback reports the duration, restarts each song, and seeks', async () => {
-  const track = { uri: 't', title: 'T', artists: ['A'], artThumbUrl: null, durationMs: 200_000 };
-  const playback = new DemoPlayback();
-  let state;
+const demoTrack = (title, durationMs) => ({ uri: `demo:${title}`, title, artists: ['A'], artThumbUrl: null, durationMs });
+
+/** A DemoPlayback on a clock the test moves, whose timers fire as the clock passes them. */
+function demoHarness() {
+  let time = 0;
+  const timers = new Set();
+  const playback = new DemoPlayback({
+    now: () => time,
+    setTimer: (callback, ms) => {
+      const timer = { callback, at: time + ms };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimer: (timer) => timers.delete(timer),
+  });
+  let state = null;
   playback.onState((next) => {
     state = next;
   });
+  const advance = (ms) => {
+    const until = time + ms;
+    for (;;) {
+      const due = [...timers].filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      timers.delete(due);
+      time = due.at;
+      due.callback();
+    }
+    time = until;
+  };
+  return { playback, state: () => state, advance, timers };
+}
 
-  await playback.playTrack(track, { uri: 'p', tracks: [track] });
-  assert.equal(state.durationMs, 200_000);
-  assert.ok(state.positionMs < 1000);
+test('demo playback reports the duration, restarts each song, and seeks', async () => {
+  const track = demoTrack('T', 200_000);
+  const h = demoHarness();
 
-  await playback.toggle(); // paused, so the position below can't drift
-  await playback.seek(90_000);
-  assert.equal(state.positionMs, 90_000);
-  assert.equal(state.paused, true);
+  await h.playback.playTrack(track, { uri: 'p', tracks: [track] });
+  assert.equal(h.state().durationMs, 200_000);
+  assert.equal(h.state().positionMs, 0);
 
-  await playback.toggle();
-  await playback.toggle();
-  assert.ok(state.positionMs >= 90_000 && state.positionMs < 91_000, 'pausing keeps the position');
+  await h.playback.toggle();
+  await h.playback.seek(90_000);
+  assert.equal(h.state().positionMs, 90_000);
+  assert.equal(h.state().paused, true);
 
-  await playback.next();
-  assert.ok(state.positionMs < 1000);
+  h.advance(5000);
+  await h.playback.toggle();
+  h.advance(500);
+  await h.playback.toggle();
+  assert.equal(h.state().positionMs, 90_500, 'pausing keeps the position');
+
+  await h.playback.next();
+  assert.equal(h.state().positionMs, 0);
+});
+
+test('a demo song plays on to the next when its time is up, and the playlist stops at its end', async () => {
+  const playlist = { uri: 'p', tracks: [demoTrack('First', 200_000), demoTrack('Last', 100_000)] };
+  const h = demoHarness();
+  await h.playback.playTrack(playlist.tracks[0], playlist);
+
+  h.advance(199_999);
+  assert.equal(h.state().title, 'First');
+  h.advance(1);
+  assert.equal(h.state().title, 'Last');
+  assert.equal(h.state().positionMs, 0);
+  assert.equal(h.state().paused, false);
+
+  h.advance(100_000);
+  assert.equal(h.state().title, 'Last', 'the end of the playlist');
+  assert.equal(h.state().paused, true, 'stops there, so the record stops turning');
+  assert.equal(h.state().positionMs, 100_000);
+  assert.equal(h.timers.size, 0);
+
+  await h.playback.toggle();
+  assert.equal(h.state().paused, false);
+  assert.equal(h.state().positionMs, 0, 'playing again starts the last song over');
+});
+
+test('a paused demo song doesn\'t end, and a seek moves its end', async () => {
+  const playlist = { uri: 'p', tracks: [demoTrack('First', 200_000), demoTrack('Next', 100_000)] };
+  const h = demoHarness();
+  await h.playback.playTrack(playlist.tracks[0], playlist);
+
+  h.advance(50_000);
+  await h.playback.toggle();
+  assert.equal(h.timers.size, 0, 'nothing timed while paused');
+  h.advance(1_000_000);
+  assert.equal(h.state().title, 'First');
+
+  await h.playback.toggle();
+  h.advance(149_999);
+  assert.equal(h.state().title, 'First', 'the time it was paused doesn\'t count');
+  await h.playback.seek(10_000);
+  h.advance(189_999);
+  assert.equal(h.state().title, 'First');
+  h.advance(1);
+  assert.equal(h.state().title, 'Next');
+  assert.equal(h.timers.size, 1, 'only ever one end timed');
 });
 
 test('formats durations', () => {

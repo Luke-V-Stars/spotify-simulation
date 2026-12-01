@@ -1,58 +1,13 @@
 /**
- * SharedRoom, the page's side of a shared room, with a fake page around it: just enough
- * of `document` and `window` for its buttons, dialog, toasts and storage. These globals
- * only exist in this file's own process, so they can't affect the other test files.
+ * SharedRoom, the page's side of a shared room, with a fake page around it (see
+ * support/fakePage.js) and a fake socket.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { installFakePage } from './support/fakePage.js';
 
-/** A stand-in for a page element, which remembers listeners so a test can fire events. */
-function fakeElement() {
-  const listeners = {};
-  return {
-    hidden: true,
-    textContent: '',
-    title: '',
-    value: '',
-    returnValue: '',
-    classList: { add() {}, remove() {}, toggle() {} },
-    setAttribute() {},
-    showModal() {},
-    select() {},
-    addEventListener(type, callback, options) {
-      (listeners[type] ??= []).push({ callback, once: options?.once });
-    },
-    fire(type) {
-      const current = listeners[type] ?? [];
-      listeners[type] = current.filter((listener) => !listener.once);
-      for (const { callback } of current) callback({});
-    },
-  };
-}
-
-function fakeStorage(initial = {}) {
-  const items = new Map(Object.entries(initial));
-  return {
-    getItem: (key) => items.get(key) ?? null,
-    setItem: (key, value) => items.set(key, String(value)),
-    removeItem: (key) => items.delete(key),
-  };
-}
-
-const elements = new Map();
-const element = (id) => {
-  if (!elements.has(id)) elements.set(id, fakeElement());
-  return elements.get(id);
-};
-globalThis.document = { getElementById: element, body: fakeElement() };
-globalThis.window = {
-  addEventListener() {},
-  history: { replaceState() {} },
-  localStorage: fakeStorage({ 'vinyl-room:display-name': 'Sam' }),
-  sessionStorage: fakeStorage(),
-  location: { origin: 'http://localhost:8888', protocol: 'http:', host: 'localhost:8888', hostname: 'localhost' },
-};
+const { element } = installFakePage({ localStorage: { 'vinyl-room:display-name': 'Sam' } });
 
 // Loaded once the fake page exists: the toast module looks up its element as it loads.
 const { SharedRoom } = await import('../public/js/multiplayer/sharedRoom.js');

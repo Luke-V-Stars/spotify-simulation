@@ -26,8 +26,9 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - `remote.js` holds the rules for tunnel visitors, and `tunnel.js` starts cloudflared for `npm run share`.
 - `public/js/main.js` is the composition root. Modules only know each other through the interfaces passed in there.
 - `public/js/{auth,spotify,youtube,playback,scene,bookshelves,vinyl,interactions,ui}/` contain the feature modules.
-- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`.
-  - `sharedRoom.test.js` drives `SharedRoom` with stub `document`/`window` globals, `t.mock.timers` and an injected `createClient`. It's a file of its own because the globals must not reach the other tests (each test file runs in its own process).
+- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`.
+  - `support/fakePage.js` (`installFakePage()`) stubs `document`/`window` so page modules run under Node. Install it before a dynamic `import()` of the module, since some (like `toast.js`) look up elements as they load. Tests using it get files of their own, because the globals must not reach other tests (each test file runs in its own process). It's outside the `tests/*.test.js` glob, so it isn't run as a test.
+  - `sharedRoom.test.js` drives `SharedRoom` with the fake page, `t.mock.timers` and an injected `createClient`.
 
 ## Conventions
 
@@ -56,6 +57,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
 - **Demo mode** (`/?demo=1`) uses an invented library and stays silent, even on YouTube.
 - **Browser-only bugs Node tests can't catch:**
   - Calling a stored `setTimeout` as a method (`this.#setTimer(...)`) throws "Illegal invocation" in browsers, so wrap it in an arrow function.
+  - WebGL 2 only promises 256 texture-array layers (many phones), and desktops usually allow 2048. Both texture arrays respect the limit: covers in `vinylRecords.js` and shelf names through `labelLayers()` in `bookshelfGenerator.js` (layer 0 blank; shelves past the limit get a plain header).
   - YouTube reports BUFFERING (not paused, at 0:00) before PLAYING, and `seekTo` can't work until it plays. So `YouTubePlayback` keeps a seek asked for before the video starts (`#pendingSeekMs`) and does it on the first PLAYING. Without that, a latecomer's line-up seek was dropped and never retried. Demo rooms are silent, so browser checks in them never showed it.
   - Chrome's back/forward cache keeps a left page's WebSocket open, so `SharedRoom` suspends the client on `pagehide` and resumes on `pageshow` when `persisted`.
 - **Join timeout is 30 s:** a busy page, such as SwiftShader building the room, can delay a socket's `open` event by 20 s or more after the server accepts it.
@@ -74,6 +76,7 @@ The plan had four stages. All four are built and were tested through a real Clou
 2. **Guests visit the host's real room (done):**
    - `POST /rooms` with `{library}` needs the `sp_refresh` cookie (a presence check only). It returns `{code, hostKey}`.
    - `server/sharedLibrary.js` rebuilds the library from known fields. It allows only `spotify:track:`/`spotify:local:` URIs and images from `*.scdn.co`/`*.spotifycdn.com`, and caps the size.
+   - It never drops a song: one that fails the checks becomes a stand-in with `UNAVAILABLE_URI` (`spotify:local:unavailable`, so unplayable) in the same place. Local files with non-English names are percent-encoded to 9 characters a letter, so their URIs can pass the 400-character limit, and dropping them shifted the guest's records and shelves.
    - The library is stored gzipped as the whole `GET /rooms/CODE` response, against a 100 MB total budget.
    - Guests (`startGuestSession` in main.js) build the room from it with `openRoom`, so the layout matches the host's. Dropping a host's songs would shift the layout, and avatars with it.
    - Guests play through YouTube, or `UnavailablePlayback` without a key.
@@ -132,6 +135,11 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-12-01, second bug sweep:**
+  - Fixed: the shared library dropped malformed songs, shifting guests' layout (now stand-ins, see stage 2); shelf names ignored the GPU's texture-layer limit; demo songs never ended (`DemoPlayback` now plays on and stops at the playlist's end, with injectable `now`/`setTimer`/`clearTimer`); `SpotifyPlayback` failed at once after `not_ready` instead of waiting for `ready` again (`#waitForDevice`, injectable `loadSdk`); Escape in the name dialog also closed the song panel.
+  - Added `tests/support/fakePage.js` and `songPanel.test.js`. Each new test was checked by putting its bug back in a scratch copy.
+  - Tests: 274 passing.
 
 - **2026-11-30, bug sweep:**
   - Fixed: YouTube guests never lined up with a shared song (see browser-only bugs); a dropped connection stopped following the shared song (see stage 3 wiring); a cookie that isn't percent-encoded, such as another localhost app's `50%`, made `/auth/status`, `/auth/token` and `POST /rooms` answer 500; a static file failing to open or read crashed the server (now opened before answering, then `pipeline`; `openFile` is injectable in `createApp`); the shared song's `slot` was ambiguous across a long playlist's shelves; `POST /auth/logout` accepted other sites' origins.

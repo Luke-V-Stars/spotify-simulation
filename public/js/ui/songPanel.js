@@ -31,7 +31,8 @@ export class SongPanel {
     };
     byId('song-close').addEventListener('click', close);
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && !this.#root.hidden) close();
+      // An open dialog, such as the name dialog, takes Escape for itself.
+      if (event.key === 'Escape' && !this.#root.hidden && !document.querySelector('dialog[open]')) close();
     });
   }
 

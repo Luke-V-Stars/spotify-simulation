@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { BoxBatch } from '../scene/boxBatch.js';
-import { LayeredTexture } from '../scene/layeredTexture.js';
+import { LayeredTexture, maxTextureLayers } from '../scene/layeredTexture.js';
 import { paintedTexture, seededRandom, walnutTextures } from '../scene/proceduralTextures.js';
 import { SHELF } from './shelfGeometry.js';
 
@@ -248,17 +248,31 @@ export function fitText(ctx, text, maxWidth) {
 }
 
 /**
+ * Which texture layer each shelf's name goes on. A GPU's texture arrays hold a limited
+ * number of layers: at least 256 under WebGL 2, and 2048 on most desktops. Layer 0 stays
+ * blank, so shelves past the limit get a plain header board, as records past the cover
+ * limit keep a plain sleeve.
+ * @returns {{layers: number, layerOf: number[]}} how many layers to make, and each shelf's
+ */
+export function labelLayers(shelfCount, maxLayers) {
+  const layers = Math.min(shelfCount + 1, maxLayers);
+  const layerOf = Array.from({ length: shelfCount }, (_, index) => (index + 1 < layers ? index + 1 : 0));
+  return { layers, layerOf };
+}
+
+/**
  * Draws each shelf's name onto its own layer of a texture array. Only the letters are
  * opaque, so the wood shows around them. A dark edge above each letter and a pale one
  * below make them look cut into a board lit from overhead, and the fill is the gilding.
+ * @param {ReturnType<typeof labelLayers>} plan
  */
-function createLabelTexture(renderer, shelves) {
+function createLabelTexture(renderer, shelves, { layers, layerOf }) {
   const width = shelves.length > CROWDED_SHELF_COUNT ? LABEL_WIDTH_PX_CROWDED : LABEL_WIDTH_PX;
   const height = Math.round(width / LABEL_ASPECT);
   const layered = new LayeredTexture(renderer, {
     width,
     height,
-    layers: shelves.length,
+    layers,
     fill: [0, 0, 0, 0],
   });
 
@@ -272,7 +286,9 @@ function createLabelTexture(renderer, shelves) {
   ctx.textBaseline = 'middle';
   const edge = Math.max(1, height * 0.025);
 
-  shelves.forEach((shelf, layer) => {
+  shelves.forEach((shelf, index) => {
+    const layer = layerOf[index];
+    if (layer === 0) return; // past the GPU's limit: left blank
     ctx.clearRect(0, 0, width, height);
     const name = fitText(ctx, shelf.label, width * 0.96);
     const x = width / 2;
@@ -290,12 +306,12 @@ function createLabelTexture(renderer, shelves) {
 }
 
 function createLabels(renderer, shelves) {
+  const plan = labelLayers(shelves.length, maxTextureLayers(renderer));
   const geometry = new THREE.PlaneGeometry(SHELF.labelWidth, SHELF.labelHeight);
-  const layerAttribute = new Float32Array(shelves.length).map((_, i) => i);
-  geometry.setAttribute('aLayer', new THREE.InstancedBufferAttribute(layerAttribute, 1));
+  geometry.setAttribute('aLayer', new THREE.InstancedBufferAttribute(Float32Array.from(plan.layerOf), 1));
 
   const material = new THREE.ShaderMaterial({
-    uniforms: { uLabels: { value: createLabelTexture(renderer, shelves) } },
+    uniforms: { uLabels: { value: createLabelTexture(renderer, shelves, plan) } },
     vertexShader: /* glsl */ `
       attribute float aLayer;
       varying vec2 vUv;

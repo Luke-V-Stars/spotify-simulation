@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { shelfBoards } from '../public/js/bookshelves/bookshelfGenerator.js';
+import { labelLayers, shelfBoards } from '../public/js/bookshelves/bookshelfGenerator.js';
 import { recordCenter, SHELF } from '../public/js/bookshelves/shelfGeometry.js';
 import { BoxBatch } from '../public/js/scene/boxBatch.js';
 import { layoutBookshelves, layoutPlaques } from '../public/js/bookshelves/shelfLayout.js';
@@ -20,6 +20,19 @@ test('every song lands on exactly one shelf, in order, and no shelf exceeds 50',
   const planned = planBookshelves([playlistOf(137)]);
   assert.ok(planned.every((shelf) => shelf.tracks.length <= 50));
   assert.deepEqual(planned.flatMap((shelf) => shelf.tracks.map((track) => track.i)), Array.from({ length: 137 }, (_, i) => i));
+});
+
+test('each shelf name gets its own texture layer, after a blank one', () => {
+  assert.deepEqual(labelLayers(3, 2048), { layers: 4, layerOf: [1, 2, 3] });
+});
+
+test('shelves past what the GPU\'s texture arrays hold get a blank header, not a broken texture', () => {
+  // WebGL 2 only promises 256 layers, which many phones are limited to.
+  const { layers, layerOf } = labelLayers(300, 256);
+  assert.equal(layers, 256);
+  assert.ok(layerOf.every((layer) => layer >= 0 && layer < layers), 'never past the limit');
+  assert.deepEqual(layerOf.slice(0, 255), Array.from({ length: 255 }, (_, i) => i + 1), 'the first 255 named, each once');
+  assert.ok(layerOf.slice(255).every((layer) => layer === 0), 'the rest blank');
 });
 
 test('each shelf knows where its first song is in the playlist', () => {

@@ -84,7 +84,7 @@ People can walk around the same room together: yours, or the demo room.
 
 - **What guests see:** everything on your shelves. The dialog says so before a room opens. They don't see your Spotify account, email or sign-in. Only someone signed in to Spotify can share a library.
 - **What guests hear:** songs they play come from YouTube on the TV, if the server has a YouTube key, because your Spotify can't play for them. Their searches count toward the same daily YouTube limit. Without a key, guests can look around but not play.
-- **Checks on the shared library:** the server rebuilds it from known fields only, limits its size, and keeps only cover images from Spotify's own image servers, so a room can't make guests' browsers load other sites.
+- **Checks on the shared library:** the server rebuilds it from known fields only, limits its size, and keeps only cover images from Spotify's own image servers, so a room can't make guests' browsers load other sites. A song that fails the checks, such as a local file whose long name makes its ID too long, stays in its place but can't be played, so guests' shelves always match yours.
 - **Rooms:** codes are 6 random characters, without look-alikes such as 0 and O. A room holds up to 12 people. It closes 10 minutes after the last person leaves, so a reload rejoins it. A host who reloads stays the host.
 - **What's shared live:** each player's chosen name, where they stand, and the song shared with everyone: whether it's playing or paused, and where. A song is sent as its playlist, its place in that playlist and its Spotify ID, which every player already has. Its place counts across all of a long playlist's shelves, so the same song on two of them is never mixed up.
 
@@ -137,7 +137,7 @@ Once a song is playing, a bar along the bottom of the screen shows its cover, ti
 - A **timeline** showing elapsed and total time. Drag it to seek: the song only jumps when you let go, and the slider isn't pulled from under you while you hold it.
 - A **volume** slider.
 
-The demo room's player simulates the same position, seeking and track changes without any audio.
+The demo room's player simulates the same position, seeking and track changes without any audio. Each song plays on to the next when its time is up, and the playlist stops at its end.
 
 ## How it behaves
 
@@ -154,6 +154,7 @@ The demo room's player simulates the same position, seeking and track changes wi
 - **Records:** a hovered record's vinyl peeks out of its sleeve. A selected or playing record's vinyl slides further out, and spins while playing.
 - **Skipped items:** podcast episodes in a playlist aren't shown. Local files appear as records but can't be played.
 - **Artwork:** up to 2,047 different covers are shown (fewer on GPUs with lower limits). Records beyond that keep a plain sleeve. Covers are stored at 128px, or 64px for libraries with over 512 of them.
+- **Shelf names:** the GPU's limit applies to shelf names too: it's usually 2,047 shelves, but can be 255 on some phones. Shelves beyond it have a plain header board.
 
 ## Project structure
 
@@ -216,4 +217,4 @@ The room is designed so that cost grows slowly with library size:
 npm test
 ```
 
-These cover shelf planning and layout, shelf geometry and softened boxes, walking and collisions, picking, Spotify response handling and retries, library error messages, player position and seeking, YouTube matching, lining a shared song up on YouTube once its video starts, quota errors and the match cache with YouTube mocked, the YouTube player and switching between services, the OAuth routes and the handover to `localhost` with Spotify mocked, stray cookies from other apps on `localhost`, refusing sign-out from other sites, static file safety and files that can't be read, and shared rooms: checking shared libraries, host keys, joining, moving, leaving, playing, pausing and resuming songs for everyone and catching up, refusing bad messages, other sites and floods over a real socket, the browser's reconnecting and smoothing, and the page's side of a room with a fake page: following the shared song through a dropped connection, and leaving for good, and sharing: what tunnel visitors may and may not do, their rate limits, and starting the tunnel with cloudflared faked. No credentials or network access are needed.
+These cover shelf planning and layout, shelf geometry and softened boxes, walking and collisions, picking, Spotify response handling and retries, library error messages, player position and seeking, waiting for the Spotify player to reconnect, the demo player playing on and stopping at the end, shelf names within the GPU's limit, YouTube matching, lining a shared song up on YouTube once its video starts, quota errors and the match cache with YouTube mocked, the YouTube player and switching between services, the OAuth routes and the handover to `localhost` with Spotify mocked, stray cookies from other apps on `localhost`, refusing sign-out from other sites, static file safety and files that can't be read, and shared rooms: checking shared libraries and keeping every song's place, host keys, joining, moving, leaving, playing, pausing and resuming songs for everyone and catching up, refusing bad messages, other sites and floods over a real socket, the browser's reconnecting and smoothing, and the page's side of a room with a fake page: following the shared song through a dropped connection, and leaving for good, and the song panel's Escape key, and sharing: what tunnel visitors may and may not do, their rate limits, and starting the tunnel with cloudflared faked. No credentials or network access are needed.

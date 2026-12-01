@@ -66,19 +66,27 @@ export class SpotifyPlayback {
   #resolveFailed;
   #stateListeners = [];
   #errorListeners = [];
+  #loadSdk;
 
   /**
    * @param {import('./apiClient.js').SpotifyApiClient} api
    * @param {() => Promise<string>} getToken
+   * @param {{loadSdk?: () => Promise<{Player: Function}>}} [options] injectable so tests need no real SDK
    */
-  constructor(api, getToken) {
+  constructor(api, getToken, { loadSdk: loadPlayerSdk = loadSdk } = {}) {
     this.#api = api;
     this.#getToken = getToken;
-    this.#deviceReady = new Promise((resolve) => {
-      this.#resolveDeviceReady = resolve;
-    });
+    this.#loadSdk = loadPlayerSdk;
+    this.#waitForDevice();
     this.#failed = new Promise((resolve) => {
       this.#resolveFailed = resolve;
+    });
+  }
+
+  /** Starts waiting for the device to be ready: at first, and again whenever it goes offline. */
+  #waitForDevice() {
+    this.#deviceReady = new Promise((resolve) => {
+      this.#resolveDeviceReady = resolve;
     });
   }
 
@@ -93,7 +101,7 @@ export class SpotifyPlayback {
   /** Connects the in-browser device. Failures are reported through onError. */
   async start() {
     try {
-      const Spotify = await loadSdk();
+      const Spotify = await this.#loadSdk();
       this.#player = new Spotify.Player({
         name: PLAYER_NAME,
         volume: 0.6,
@@ -118,7 +126,10 @@ export class SpotifyPlayback {
       this.#resolveDeviceReady();
     });
     player.addListener('not_ready', () => {
+      // Offline for now, such as after a dropped connection. The SDK reconnects by itself and
+      // says 'ready' again, so a song played meanwhile waits for that rather than failing.
       this.#deviceId = null;
+      this.#waitForDevice();
     });
     player.addListener('player_state_changed', (state) => {
       const mapped = mapSdkState(state);

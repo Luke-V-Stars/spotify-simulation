@@ -97,7 +97,10 @@ export function createDemoLibrary() {
   });
 }
 
-/** Stands in for SpotifyPlayback in demo mode: same interface, no audio. */
+/**
+ * Stands in for SpotifyPlayback in demo mode: same interface, no audio. A song plays on
+ * to the next when its time is up, and the playlist stops at its end, as Spotify's do.
+ */
 export class DemoPlayback {
   #stateListeners = [];
   #playlist = null;
@@ -106,6 +109,28 @@ export class DemoPlayback {
   /** Position when the song last started, resumed, paused or moved, and when that was. */
   #positionMs = 0;
   #positionSetAt = 0;
+  /** Fires when the playing song's time is up. */
+  #endTimer = null;
+  #now;
+  #setTimer;
+  #clearTimer;
+
+  /**
+   * @param {object} [options] injectable so tests control time
+   * @param {() => number} [options.now]
+   * @param {(callback: () => void, ms: number) => any} [options.setTimer]
+   * @param {(timer: any) => void} [options.clearTimer]
+   */
+  constructor({
+    now = () => Date.now(),
+    // Wrapped: browsers throw "Illegal invocation" if setTimeout is called as another object's method.
+    setTimer = (callback, ms) => setTimeout(callback, ms),
+    clearTimer = (timer) => clearTimeout(timer),
+  } = {}) {
+    this.#now = now;
+    this.#setTimer = setTimer;
+    this.#clearTimer = clearTimer;
+  }
 
   onState(callback) {
     this.#stateListeners.push(callback);
@@ -124,12 +149,16 @@ export class DemoPlayback {
   }
 
   async toggle() {
-    this.#moveTo(this.#currentPosition());
+    if (!this.#playlist) return;
+    const position = this.#currentPosition();
     this.#paused = !this.#paused;
+    // Playing again after the playlist ended starts its last song over.
+    this.#moveTo(!this.#paused && position >= this.#track().durationMs ? 0 : position);
     this.#emit();
   }
 
   async seek(positionMs) {
+    if (!this.#playlist) return;
     this.#moveTo(positionMs);
     this.#emit();
   }
@@ -155,15 +184,42 @@ export class DemoPlayback {
 
   #moveTo(positionMs) {
     this.#positionMs = positionMs;
-    this.#positionSetAt = Date.now();
+    this.#positionSetAt = this.#now();
   }
 
   #currentPosition() {
-    return this.#paused ? this.#positionMs : this.#positionMs + Date.now() - this.#positionSetAt;
+    const position = this.#paused ? this.#positionMs : this.#positionMs + this.#now() - this.#positionSetAt;
+    return Math.min(position, this.#track().durationMs);
+  }
+
+  #track() {
+    return this.#playlist.tracks[this.#index];
+  }
+
+  /** Plays on to the next song, or stops at the end of the playlist. */
+  #finish() {
+    this.#endTimer = null;
+    if (this.#index < this.#playlist.tracks.length - 1) {
+      this.#step(1);
+      return;
+    }
+    this.#paused = true;
+    this.#moveTo(this.#track().durationMs);
+    this.#emit();
+  }
+
+  /** Times the end of the song, for whenever it's playing. */
+  #scheduleEnd() {
+    this.#clearTimer(this.#endTimer);
+    this.#endTimer = null;
+    if (this.#paused) return;
+    const remaining = Math.max(0, this.#track().durationMs - this.#currentPosition());
+    this.#endTimer = this.#setTimer(() => this.#finish(), remaining);
   }
 
   #emit() {
-    const track = this.#playlist.tracks[this.#index];
+    this.#scheduleEnd();
+    const track = this.#track();
     const state = {
       uris: [track.uri],
       title: track.title,
