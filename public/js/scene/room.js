@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { ROOM_HEIGHT } from '../bookshelves/shelfLayout.js';
 import { BoxBatch } from './boxBatch.js';
+import { isTouchFirst } from './deviceProfile.js';
 import {
   createFabricTextures,
   createWoodTextures,
@@ -50,6 +51,8 @@ const LIGHT_DECAY = 1.5;
 const LIGHTING_REFERENCE_ROOM_SIZE = 14; // the size the light strengths below were tuned at
 const MIN_LIGHT_STRENGTH = 0.75; // the walls of a small room are mostly bare, so they need more
 const SHADOW_MAP_SIZE = 4096; // drawn once and then reused, so this costs memory but no frame time
+// A quarter of the memory (about 16 MB rather than 64 MB), which can crash a phone's tab.
+const TOUCH_SHADOW_MAP_SIZE = 2048;
 
 const ENVIRONMENT_INTENSITY = 0.55;
 
@@ -372,7 +375,8 @@ function addLights(room, roomSize) {
   central.position.set(0, ROOM_HEIGHT - 0.02, 0);
   central.target.position.set(0, 0, 0);
   central.castShadow = true;
-  central.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+  const shadowMapSize = isTouchFirst() ? TOUCH_SHADOW_MAP_SIZE : SHADOW_MAP_SIZE;
+  central.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   central.shadow.bias = -0.0004;
   central.shadow.normalBias = 0.015;
   central.shadow.radius = 3;

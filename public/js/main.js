@@ -21,11 +21,13 @@ import { SpotifyApiClient } from './spotify/apiClient.js';
 import { createDemoLibrary, DemoPlayback } from './spotify/demoLibrary.js';
 import { fetchAssembledShelves, fetchLibrary, libraryFailureMessage, TOP_SONGS_ID } from './spotify/libraryService.js';
 import { SpotifyPlayback } from './spotify/playbackService.js';
+import { currentRoomMiddle } from './ui/layout.js';
 import { NowPlayingBar } from './ui/nowPlayingBar.js';
 import { ShelfDrawer } from './ui/shelfDrawer.js';
 import { SongPanel } from './ui/songPanel.js';
 import { savedSource, SourceToggle } from './ui/sourceToggle.js';
 import { showToast } from './ui/toast.js';
+import { TopMenu } from './ui/topMenu.js';
 import { TvPanel } from './ui/tvPanel.js';
 import { WelcomeOverlay } from './ui/welcomeOverlay.js';
 import { PlayingGlow } from './vinyl/playingGlow.js';
@@ -241,6 +243,7 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
 
   const drawer = new ShelfDrawer({ onSignOut, signOutLabel, badge, title: drawerTitle });
   drawer.render(shelves, focusShelf);
+  new TopMenu();
 
   playback.start();
   welcome.hide();
@@ -434,6 +437,8 @@ async function main() {
   let sceneManager;
   try {
     sceneManager = new SceneManager(document.getElementById('scene-root'));
+    // One finger looks above the middle of the visible room and walks below it.
+    sceneManager.controls.setTouchSplit(currentRoomMiddle);
     const welcomeRoom = layoutBookshelves(WELCOME_ROOM_SHELVES);
     buildRoom(sceneManager.scene, sceneManager.renderer, welcomeRoom);
     sceneManager.enterRoom(welcomeRoom);

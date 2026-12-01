@@ -11,13 +11,30 @@
   --serif: Georgia, "Times New Roman", serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --edge: 16px;
+  --top-bar-height: 38px;
   --now-playing-height: 96px;
+  /* The visible height. Upgraded to dvh below, which leaves out the address bar on phones. */
+  --vh: 100vh;
+  /* Distances from each side of the screen, clear of notches, rounded corners and the home bar. */
+  --inset-top: calc(var(--edge) + env(safe-area-inset-top, 0px));
+  --inset-right: calc(var(--edge) + env(safe-area-inset-right, 0px));
+  --inset-bottom: calc(var(--edge) + env(safe-area-inset-bottom, 0px));
+  --inset-left: calc(var(--edge) + env(safe-area-inset-left, 0px));
+  /* Where panels below the top bar start. */
+  --top-clear: calc(var(--inset-top) + var(--top-bar-height) + var(--edge));
   /* The YouTube player's own size. YouTube requires at least 200 × 200 pixels. */
   --tv-width: 480px;
   --tv-height: 270px;
-  --tv-top: 68px;
+  --tv-top: var(--top-clear);
   /* The whole TV panel: the player plus its padding, border and status line. */
   --tv-panel-height: calc(var(--tv-height) + 38px);
+  --tv-panel-width: calc(var(--tv-width) + 18px);
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --vh: 100dvh;
+  }
 }
 
 * {
@@ -136,9 +153,9 @@ button:disabled {
 
 .top-bar {
   position: fixed;
-  top: var(--edge);
-  left: var(--edge);
-  right: var(--edge);
+  top: var(--inset-top);
+  left: var(--inset-left);
+  right: var(--inset-right);
   display: flex;
   align-items: center;
   gap: 12px;
@@ -146,11 +163,22 @@ button:disabled {
   pointer-events: none;
 }
 
-.top-bar > button {
+.top-bar > button,
+.top-menu > button {
   pointer-events: auto;
 }
 
+/* The ⋯ menu only exists on small screens. Elsewhere its buttons sit in the bar as if it weren't there. */
+.menu-toggle {
+  display: none;
+}
+
+.top-menu {
+  display: contents;
+}
+
 #sign-out {
+  order: 1;
   margin-left: auto;
 }
 
@@ -175,10 +203,10 @@ button:disabled {
 
 .drawer {
   position: fixed;
-  top: 68px;
-  left: var(--edge);
-  bottom: var(--edge);
-  width: min(320px, calc(100vw - 2 * var(--edge)));
+  top: var(--top-clear);
+  left: var(--inset-left);
+  bottom: var(--inset-bottom);
+  width: min(320px, calc(100vw - var(--inset-left) - var(--inset-right)));
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
@@ -231,11 +259,14 @@ button:disabled {
 
 /* Song information panel */
 
+/* --sheet-top and --sheet-bottom are the space the panel may fill, between whatever is above and below it. */
 .song-panel {
+  --sheet-top: var(--top-clear);
+  --sheet-bottom: var(--inset-bottom);
   position: fixed;
-  top: var(--edge);
-  right: var(--edge);
-  max-height: calc(100vh - 2 * var(--edge));
+  top: var(--sheet-top);
+  right: var(--inset-right);
+  max-height: calc(var(--vh) - var(--sheet-top) - var(--sheet-bottom));
   width: 320px;
   padding: 18px;
   overflow-y: auto;
@@ -246,17 +277,12 @@ button:disabled {
 }
 
 body.has-now-playing .song-panel {
-  max-height: calc(100vh - var(--now-playing-height) - 3 * var(--edge));
+  --sheet-bottom: calc(var(--inset-bottom) + var(--now-playing-height) + var(--edge));
 }
 
 /* With the TV up, the song panel moves below it, so it never covers YouTube's player. */
 body.has-tv .song-panel {
-  top: calc(var(--tv-top) + var(--tv-panel-height) + var(--edge));
-  max-height: calc(100vh - var(--tv-top) - var(--tv-panel-height) - 2 * var(--edge));
-}
-
-body.has-tv.has-now-playing .song-panel {
-  max-height: calc(100vh - var(--tv-top) - var(--tv-panel-height) - var(--now-playing-height) - 3 * var(--edge));
+  --sheet-top: calc(var(--tv-top) + var(--tv-panel-height) + var(--edge));
 }
 
 /* TV panel, holding YouTube's player */
@@ -264,7 +290,7 @@ body.has-tv.has-now-playing .song-panel {
 .tv-panel {
   position: fixed;
   top: var(--tv-top);
-  right: var(--edge);
+  right: var(--inset-right);
   height: var(--tv-panel-height);
   padding: 8px 8px 6px;
   border: 1px solid var(--line);
@@ -360,9 +386,9 @@ body.has-tv.has-now-playing .song-panel {
 .now-playing {
   position: fixed;
   left: 50%;
-  bottom: var(--edge);
+  bottom: var(--inset-bottom);
   transform: translateX(-50%);
-  width: min(640px, calc(100vw - 2 * var(--edge)));
+  width: min(640px, calc(100vw - var(--inset-left) - var(--inset-right)));
   height: var(--now-playing-height);
   display: flex;
   align-items: center;
@@ -497,7 +523,7 @@ body.has-tv.has-now-playing .song-panel {
   inset: 0;
   display: grid;
   place-items: center;
-  padding: var(--edge);
+  padding: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
   background: rgba(5, 4, 3, 0.55);
   backdrop-filter: blur(3px);
 }
@@ -550,7 +576,7 @@ body.has-tv.has-now-playing .song-panel {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--now-playing-height) + 2 * var(--edge));
+  bottom: calc(var(--inset-bottom) + var(--now-playing-height) + var(--edge));
   transform: translateX(-50%);
   width: max-content;
   max-width: min(560px, calc(100vw - 2 * var(--edge)));
@@ -618,9 +644,37 @@ body.has-tv.has-now-playing .song-panel {
   margin-top: 20px;
 }
 
-/* Responsive: small screens get a bottom sheet in place of the side panel. */
+/* Responsive */
 
-@media (max-width: 900px) {
+/* Fingers need bigger targets than a mouse: about 44 pixels, as Apple and Google both advise. */
+@media (pointer: coarse) {
+  :root {
+    --top-bar-height: 44px;
+  }
+
+  .pill-button {
+    min-height: 44px;
+    padding: 10px 16px;
+  }
+
+  .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .shelf-button {
+    padding: 12px 10px;
+  }
+
+  .now-for-all {
+    min-height: 44px;
+  }
+
+  .now-timeline input {
+    height: 24px;
+  }
+
+  /* It describes the mouse controls. */
   .control-hint {
     display: none;
   }
@@ -631,77 +685,203 @@ body.has-tv.has-now-playing .song-panel {
     --tv-width: 360px;
     --tv-height: 203px;
   }
+
+  .control-hint {
+    display: none;
+  }
 }
 
-@media (max-width: 640px) {
+/*
+ * Phones, upright or sideways. Keep this query in step with PHONE_LAYOUT in js/ui/layout.js.
+ *
+ * The song panel and the player bar join into one sheet: the player bar alone while a
+ * song plays, with the song's details above it when a record is open. Its height is
+ * worked out from what's above it, so it never runs under the TV or the top bar.
+ */
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   :root {
     --edge: 10px;
-    --tv-top: 58px;
-    /* Full width, and never shorter than YouTube's 200 pixel minimum. */
-    --tv-width: calc(100vw - 2 * var(--edge) - 18px);
-    --tv-height: max(200px, calc((100vw - 2 * var(--edge) - 18px) * 9 / 16));
+    --now-playing-height: 88px;
   }
 
-  .tv-panel {
-    left: var(--edge);
+  /* The less-used top bar buttons fold into a menu at the right. */
+  .menu-toggle {
+    display: block;
+    order: 1;
+    margin-left: auto;
+    padding-inline: 14px;
+    font-size: 18px;
+    line-height: 1;
   }
 
-  .source-prefix,
-  .mode-badge {
+  .top-menu {
     display: none;
   }
 
-  body.has-tv .song-panel {
-    top: auto;
+  .top-menu.open {
+    position: absolute;
+    top: calc(100% + 8px); /* the 8 pixels are GAP_PX in js/ui/topMenu.js */
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 220px;
+    max-width: calc(100vw - var(--inset-left) - var(--inset-right));
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-solid);
+  }
+
+  /* #sign-out is named too, to outrank its own rule that pushes it to the bar's far end. */
+  .top-menu.open > button,
+  .top-menu.open > #sign-out {
+    margin: 0;
+    text-align: left;
+  }
+
+  body.has-now-playing .drawer {
+    bottom: calc(var(--inset-bottom) + var(--now-playing-height) + var(--edge));
   }
 
   .song-panel {
     top: auto;
-    left: var(--edge);
-    right: var(--edge);
-    bottom: var(--edge);
-    width: auto;
-    max-height: 62vh;
+    bottom: var(--sheet-bottom);
+    /* Never more than 60% of the screen, so the room stays in view above it. */
+    max-height: min(calc(var(--vh) - var(--sheet-top) - var(--sheet-bottom)), calc(var(--vh) * 0.6));
+    padding: 14px;
     display: grid;
-    grid-template-columns: 96px 1fr;
+    grid-template-columns: 72px 1fr;
     column-gap: 14px;
     align-items: start;
   }
 
+  /* Joined to the top of the player bar. */
   body.has-now-playing .song-panel {
-    bottom: calc(var(--now-playing-height) + 2 * var(--edge));
-    max-height: 56vh;
+    --sheet-bottom: calc(var(--inset-bottom) + var(--now-playing-height));
+    border-bottom: 0;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .song-panel:not([hidden]) ~ .now-playing {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
   }
 
   .song-title {
-    margin-top: 0;
-    padding-right: 34px;
+    margin: 0;
+    padding-right: 40px;
     font-size: 19px;
   }
 
   .song-close {
-    top: 12px;
-    right: 12px;
+    top: 10px;
+    right: 10px;
   }
 
-  .song-details,
+  /* The buttons come before the details, so they stay in view when the sheet is short. */
   .song-panel .primary-button,
   .song-panel .song-play-all,
   .song-note {
     grid-column: 1 / -1;
+    order: 1;
   }
 
-  .song-details {
+  .song-panel .primary-button {
     margin-top: 12px;
   }
 
+  .song-details {
+    grid-column: 1 / -1;
+    order: 2;
+    margin: 14px 0 0;
+  }
+
+  .now-playing {
+    padding: 8px 10px 8px 8px;
+    gap: 10px;
+  }
+
   .now-art {
-    width: 58px;
-    height: 58px;
+    width: 48px;
+    height: 48px;
+  }
+
+  /* Pause for all needs the room more than the cover does, which the song panel shows anyway. */
+  .now-playing:has(#now-for-all:not([hidden])) .now-art {
+    display: none;
+  }
+
+  .now-for-all {
+    margin-left: 4px;
+    padding: 6px 10px;
   }
 
   .now-volume,
   .now-skip {
     display: none;
+  }
+}
+
+/* Phones held upright: the TV across the top, the sheet across the bottom. */
+@media (max-width: 640px) {
+  :root {
+    /* The TV moves down while the ⋯ menu is open, so the menu never covers it. */
+    --tv-top: calc(var(--top-clear) + var(--top-menu-push, 0px));
+    /* Full width, and never shorter than YouTube's 200 pixel minimum. */
+    --tv-width: calc(100vw - var(--inset-left) - var(--inset-right) - 18px);
+    --tv-height: max(200px, calc(var(--tv-width) * 9 / 16));
+  }
+
+  .tv-panel {
+    left: var(--inset-left);
+  }
+
+  .mode-badge {
+    display: none;
+  }
+
+  .song-panel,
+  .now-playing {
+    left: var(--inset-left);
+    right: var(--inset-right);
+    width: auto;
+    transform: none;
+  }
+
+  body.has-tv .drawer {
+    top: calc(var(--tv-top) + var(--tv-panel-height) + var(--edge));
+  }
+}
+
+/* Phones held sideways: too short to stack, so the TV takes the top right and the sheet sits beside it. */
+@media (max-height: 500px) and (orientation: landscape) {
+  :root {
+    --tv-top: var(--inset-top);
+    --tv-width: 356px;
+    --tv-height: 200px;
+    --sheet-width: min(440px, calc(100vw - var(--inset-left) - var(--inset-right) - var(--tv-panel-width) - var(--edge)));
+  }
+
+  .tv-panel {
+    left: auto;
+  }
+
+  body.has-tv .top-bar {
+    right: calc(var(--inset-right) + var(--tv-panel-width) + var(--edge));
+  }
+
+  .song-panel,
+  .now-playing {
+    left: var(--inset-left);
+    right: auto;
+    width: var(--sheet-width);
+    transform: none;
+  }
+
+  /* The TV is beside the sheet, not above it. */
+  body.has-tv .song-panel {
+    --sheet-top: var(--top-clear);
   }
 }

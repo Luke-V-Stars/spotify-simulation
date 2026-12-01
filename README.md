@@ -122,11 +122,13 @@ How it works:
 
 | Action | Mouse | Touch |
 | --- | --- | --- |
-| Walk, by pulling the floor as when dragging a map | Left-drag, starting below eye level | One-finger drag, starting below eye level |
-| Look around | Right-drag | Two-finger drag |
+| Walk, by pulling the floor as when dragging a map | Left-drag, starting below eye level | One-finger drag in the lower half of the room view |
+| Look around | Right-drag | One-finger drag in the upper half of the room view, or a two-finger drag |
 | Walk forward or back | Scroll | Pinch |
 | Open a song's details | Click a record | Tap a record |
 | Fly to a shelf | Click the shelf, or choose it under **Shelves** | Tap the shelf, or choose it under **Shelves** |
+
+On touch screens, the room view is the part of the screen the room shows in. On an upright phone that's between the TV and the player bar, so the split falls at the middle of that gap rather than the middle of the screen. Where a drag starts decides what it does, so a drag that wanders across the middle carries on as it began. A finger in the lower half walks even while you're looking up.
 
 ### Player bar
 
@@ -139,6 +141,18 @@ Once a song is playing, a bar along the bottom of the screen shows its cover, ti
 
 The demo room's player simulates the same position, seeking and track changes without any audio. Each song plays on to the next when its time is up, and the playlist stops at its end.
 
+### On phones
+
+The room works on phones, held upright or sideways. Phones play through YouTube, because Spotify's Web Playback SDK doesn't run in mobile browsers.
+
+- **One sheet at the bottom:** the player bar and the song's details join into one panel. While a song plays, the player bar shows alone. Tapping a record opens its details above it, with **Play** first so it stays in view on short screens. The sheet never takes more than 60% of the screen, and never reaches up under the TV.
+- **Held upright,** the TV spans the top of the screen. **Held sideways,** it sits at the top right, with the sheet beside it on the left.
+- **The ⋯ menu** at the top right holds **Play from**, the room button and **Sign out**. When it opens while the TV is up, the TV moves down out of its way, because YouTube's player must never be covered.
+- **The −10 / +10 buttons and volume slider** are hidden: use the phone's own volume buttons. The cover in the player bar makes way for **Pause for all** when that's showing.
+- **Buttons are at least 44 pixels** on touch screens, and everything stays clear of notches and the home bar.
+
+To try it on a real phone, use `npm run share` and open the tunnel's address on the phone. Opening your computer's local IP address, such as `192.168.1.20:8888`, won't play YouTube, for the same reason as `127.0.0.1` (see [Playing from YouTube](#playing-from-youtube-optional)).
+
 ## How it behaves
 
 - **Shelves:** each holds up to 50 records, with overflow shelves added beside it and labelled by part, such as `Road Trip (2/3)`. Empty playlists still get a shelf.
@@ -149,7 +163,7 @@ The demo room's player simulates the same position, seeking and track changes wi
 - **Room size:** the room is the smallest square that fits every shelf, from 7.5m to 25m across.
 - **Placement:** every shelf stands in a freestanding row, like the stacks in a library, either side of a central aisle and clear of the walls (96 in all). Beyond that, all shelves shrink evenly so that nothing is left out.
 - **Starting point:** you start against one wall, looking down the central aisle toward your first playlists, which begin at the far end of the rows. Shelves and walls stop you walking through them.
-- **Moving and looking up:** facing too far up to see anything below eye level, you can't walk at all until you look back down.
+- **Moving and looking up:** facing too far up to see anything below eye level, the mouse, scroll wheel and pinch can't walk until you look back down. A finger dragging in the lower half of a touch screen still can.
 - **Shelf names:** each name is engraved in gold into a wooden header board along the top of its shelf.
 - **Records:** a hovered record's vinyl peeks out of its sleeve. A selected or playing record's vinyl slides further out, and spins while playing.
 - **Skipped items:** podcast episodes in a playlist aren't shown. Local files appear as records but can't be played.
@@ -181,7 +195,7 @@ public/js/
   bookshelves/           Which shelves exist, the room's size, where they stand, their meshes
   vinyl/                 Instanced sleeves and discs, shader, album art streaming, glow, wall plaques
   interactions/          Hover and click handling, and picking
-  ui/                    Panels, drawer, now-playing bar, TV panel, source button, room button and name dialog, overlay, formatting
+  ui/                    Panels, drawer, now-playing bar, TV panel, source button, room button and name dialog, the ⋯ menu, overlay, formatting
 tests/                   Unit and server tests (npm test)
 ```
 
@@ -208,6 +222,7 @@ The room is designed so that cost grows slowly with library size:
 - **All shelves in one mesh.** Every shelf's woodwork, light strip and engraved name is an instance of a shared mesh, so adding shelves barely adds draw calls. `boxBatch.js` builds the woodwork from real-sized boxes whose shared-vertex chamfers read as rounded edges at 44 triangles a box.
 - **Few real lights.** Every ceiling fixture glows, but only five are real lights, since each one costs every pixel. A painted environment map supplies the sheen on polished wood and keeps faces turned away from the lamps from going black.
 - **Static shadows.** The shadow map is drawn once, since shelves don't move.
+- **Lighter on phones.** On touch screens the shadow map is 2048 pixels square rather than 4096, a quarter of the memory, and the room is drawn at no more than 1.5 pixels per screen point rather than 2, about 44% fewer pixels.
 - **Simpler shelves when there are many.** Past 200 shelves, each drops its softened edges and small decorative parts, going from about 900 triangles to about 150.
 - **Streamed artwork.** Covers load in the background using Spotify's 300px images, scaled down, and upload in batches. The song panel uses the full-size image.
 

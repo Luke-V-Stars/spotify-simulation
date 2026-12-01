@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- viewport-fit=cover lets the room fill the whole screen; styles.css keeps controls clear of notches. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Vinyl Listening Room</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/css/styles.css" />
@@ -23,13 +24,17 @@
       <button id="shelves-toggle" class="pill-button" type="button" aria-expanded="false" aria-controls="shelf-drawer">
         Shelves
       </button>
-      <button id="source-toggle" class="pill-button" type="button" hidden>
-        <span class="source-prefix">Play from: </span><span id="source-name">Spotify</span>
-      </button>
-      <button id="room-button" class="pill-button" type="button" hidden>Invite friends</button>
+      <!-- On small screens these fold into the ⋯ menu. Elsewhere the menu box is invisible and they sit in the bar. -->
+      <button id="menu-toggle" class="pill-button menu-toggle" type="button" aria-expanded="false" aria-controls="top-menu" aria-label="More options">⋯</button>
+      <div id="top-menu" class="top-menu">
+        <button id="source-toggle" class="pill-button" type="button" hidden>
+          <span class="source-prefix">Play from: </span><span id="source-name">Spotify</span>
+        </button>
+        <button id="room-button" class="pill-button" type="button" hidden>Invite friends</button>
+        <button id="sign-out" class="pill-button" type="button">Sign out</button>
+      </div>
       <span id="mode-badge" class="mode-badge" hidden>Demo: no audio</span>
       <p class="control-hint">Drag below eye level to move · Right-drag to look around · Scroll to walk forward · Click a record</p>
-      <button id="sign-out" class="pill-button" type="button">Sign out</button>
     </header>
 
     <nav id="shelf-drawer" class="drawer" aria-label="Playlists" hidden>

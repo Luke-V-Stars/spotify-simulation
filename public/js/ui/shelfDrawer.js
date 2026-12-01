@@ -1,5 +1,7 @@
 /** Top bar and playlist list: the quick way to find a shelf in a crowded room. */
 
+import { isPhoneLayout } from './layout.js';
+
 const byId = (id) => document.getElementById(id);
 
 function describePlaylist(playlist, shelfCount) {
@@ -44,7 +46,8 @@ export class ShelfDrawer {
    */
   render(shelves, onSelect) {
     const list = byId('shelf-list');
-    const closeAfterSelecting = () => window.matchMedia('(max-width: 640px)').matches && this.setOpen(false);
+    // On a phone the drawer covers most of the room, so it gets out of the way of the shelf you picked.
+    const closeAfterSelecting = () => isPhoneLayout() && this.setOpen(false);
 
     for (const shelf of shelves) {
       if (shelf.part !== 1) continue;

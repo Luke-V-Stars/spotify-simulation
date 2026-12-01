@@ -1,9 +1,12 @@
 /**
  * Moves the camera like a person in the room rather than around a fixed point.
  *
- *   Left-drag or one finger    walk by pulling the floor, as when dragging a map:
+ *   Left-drag                  walk by pulling the floor, as when dragging a map:
  *                              drag down to go forward, drag right to go left.
  *                              Only a press below eye level takes hold of the floor.
+ *   One finger, lower part     walk the same way. On touch screens the room view is split
+ *                              in two (see setTouchSplit): fingers below the line walk...
+ *   One finger, upper part     ...and fingers above it look around.
  *   Right-drag or two fingers  look around from where you stand
  *   Scroll or pinch            walk forward and back, unless facing too far up to see
  *                              anything below eye level
@@ -16,6 +19,8 @@ import { isBelowEyeLevel, walk } from './walkCollision.js';
 
 const WALK_METRES_PER_PIXEL = 0.006;
 const LOOK_RADIANS_PER_PIXEL = 0.0032;
+// Phone screens are narrow, so a finger turns further per pixel: a swipe across one is about 90°.
+const TOUCH_LOOK_RADIANS_PER_PIXEL = 0.0045;
 const SCROLL_METRES_PER_UNIT = 0.0025;
 const PINCH_METRES_PER_PIXEL = 0.01;
 const SCREEN_BOTTOM = -1;
@@ -45,6 +50,11 @@ export class WalkControls {
   #flight = null;
   #pointers = new Map();
   #needsApply = true;
+  /** The screen height (client pixels) dividing touch looking, above, from touch walking, below. */
+  #touchSplitY = () => {
+    const { top, height } = this.#element.getBoundingClientRect();
+    return top + height / 2;
+  };
 
   /** @param {THREE.PerspectiveCamera} camera @param {HTMLElement} element */
   constructor(camera, element) {
@@ -57,8 +67,9 @@ export class WalkControls {
       this.#pointers.set(event.pointerId, {
         x: event.clientX,
         y: event.clientY,
-        // Decided once per press, so a drag doesn't stop when the cursor crosses the horizon.
-        canWalk: this.#isPressBelowEyeLevel(event.clientY),
+        // Decided once per press, so a drag doesn't change what it does when it crosses the
+        // horizon or the touch split line.
+        role: this.#roleOfPress(event),
       });
       this.#flight = null; // the user takes over from any camera move in progress
     });
@@ -83,6 +94,15 @@ export class WalkControls {
   /** @param {import('./walkCollision.js').WalkBounds} bounds */
   setBounds(bounds) {
     this.#bounds = bounds;
+  }
+
+  /**
+   * Sets where one finger stops looking and starts walking. Without this it's the middle of the
+   * canvas, but on a phone panels cover much of it, so the caller can split the part still visible.
+   * @param {() => number} getSplitY returns a client y coordinate, read at each press
+   */
+  setTouchSplit(getSplitY) {
+    this.#touchSplitY = getSplitY;
   }
 
   /** Puts the viewer somewhere instantly. */
@@ -131,6 +151,16 @@ export class WalkControls {
     return { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(lookAt.y - position.y, Math.hypot(dx, dz)) };
   }
 
+  /**
+   * What a single-pointer drag from this press does: 'walk', 'look', or null for nothing.
+   * A mouse's right button always looks, so that isn't decided here.
+   */
+  #roleOfPress(event) {
+    if (event.pointerType === 'mouse') return this.#isPressBelowEyeLevel(event.clientY) ? 'walk' : null;
+    // Fingers walk anywhere in the lower part, even when looking up past the floor, so it never goes dead.
+    return event.clientY < this.#touchSplitY() ? 'look' : 'walk';
+  }
+
   #isPressBelowEyeLevel(clientY) {
     const { top, height } = this.#element.getBoundingClientRect();
     const screenY = 1 - ((clientY - top) / height) * 2;
@@ -150,9 +180,12 @@ export class WalkControls {
     } else {
       const dx = event.clientX - pointer.x;
       const dy = event.clientY - pointer.y;
-      if (event.pointerType === 'mouse' && event.buttons & RIGHT_BUTTON) {
-        this.#lookBy(dx, dy);
-      } else if (pointer.canWalk && (event.pointerType !== 'mouse' || event.buttons & LEFT_BUTTON)) {
+      const isMouse = event.pointerType === 'mouse';
+      if (isMouse && event.buttons & RIGHT_BUTTON) {
+        this.#lookBy(dx, dy, LOOK_RADIANS_PER_PIXEL);
+      } else if (!isMouse && pointer.role === 'look') {
+        this.#lookBy(dx, dy, TOUCH_LOOK_RADIANS_PER_PIXEL);
+      } else if (pointer.role === 'walk' && (!isMouse || event.buttons & LEFT_BUTTON)) {
         this.#walkBy(-dx * WALK_METRES_PER_PIXEL, dy * WALK_METRES_PER_PIXEL);
       }
     }
@@ -167,7 +200,7 @@ export class WalkControls {
     const spreadBefore = Math.hypot(pointer.x - other.x, pointer.y - other.y);
     const spreadAfter = Math.hypot(event.clientX - other.x, event.clientY - other.y);
     // Only one finger moved in this event, so half its movement is the pair's movement.
-    this.#lookBy((event.clientX - pointer.x) / 2, (event.clientY - pointer.y) / 2);
+    this.#lookBy((event.clientX - pointer.x) / 2, (event.clientY - pointer.y) / 2, TOUCH_LOOK_RADIANS_PER_PIXEL);
     if (this.#canSeeBelowEyeLevel()) this.#walkBy(0, (spreadAfter - spreadBefore) * PINCH_METRES_PER_PIXEL);
   }
 
@@ -180,9 +213,9 @@ export class WalkControls {
   }
 
   /** The room follows the cursor, as if turning a photo sphere. */
-  #lookBy(dx, dy) {
-    this.#goalYaw += dx * LOOK_RADIANS_PER_PIXEL;
-    this.#goalPitch = THREE.MathUtils.clamp(this.#goalPitch + dy * LOOK_RADIANS_PER_PIXEL, -MAX_PITCH, MAX_PITCH);
+  #lookBy(dx, dy, radiansPerPixel) {
+    this.#goalYaw += dx * radiansPerPixel;
+    this.#goalPitch = THREE.MathUtils.clamp(this.#goalPitch + dy * radiansPerPixel, -MAX_PITCH, MAX_PITCH);
   }
 
   #stepFlight(deltaSeconds) {

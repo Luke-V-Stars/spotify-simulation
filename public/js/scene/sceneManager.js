@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { EYE_HEIGHT } from '../bookshelves/shelfLayout.js';
+import { isTouchFirst } from './deviceProfile.js';
 import { isWalkable } from './walkCollision.js';
 import { WalkControls } from './walkControls.js';
 
@@ -14,6 +15,8 @@ const FOCUS_DURATION_S = 1.0;
 const MIN_FOCUS_DISTANCE = 0.8;
 const FOCUS_SEARCH_STEP = 0.1;
 const MAX_PIXEL_RATIO = 2;
+// Phones: about 44% fewer pixels than at 2, which their dense screens barely show.
+const TOUCH_MAX_PIXEL_RATIO = 1.5;
 
 export class SceneManager {
   #frameCallbacks = [];
@@ -29,7 +32,8 @@ export class SceneManager {
     this.container = container;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
+    const maxPixelRatio = isTouchFirst() ? TOUCH_MAX_PIXEL_RATIO : MAX_PIXEL_RATIO;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxPixelRatio));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     // Shelves never move once built, so the shadow map is drawn once, not every frame.

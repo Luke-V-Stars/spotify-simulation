@@ -26,7 +26,7 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - `remote.js` holds the rules for tunnel visitors, and `tunnel.js` starts cloudflared for `npm run share`.
 - `public/js/main.js` is the composition root. Modules only know each other through the interfaces passed in there.
 - `public/js/{auth,spotify,youtube,playback,scene,bookshelves,vinyl,interactions,ui}/` contain the feature modules.
-- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`.
+- `tests/`: `server.test.js`, `shelves.test.js`, `spotify.test.js`, `youtube.test.js`, `multiplayer.test.js`, `sharing.test.js`, `sharedRoom.test.js`, `songPanel.test.js`, `touchControls.test.js`.
   - `support/fakePage.js` (`installFakePage()`) stubs `document`/`window` so page modules run under Node. Install it before a dynamic `import()` of the module, since some (like `toast.js`) look up elements as they load. Tests using it get files of their own, because the globals must not reach other tests (each test file runs in its own process). It's outside the `tests/*.test.js` glob, so it isn't run as a test.
   - `sharedRoom.test.js` drives `SharedRoom` with the fake page, `t.mock.timers` and an injected `createClient`.
 
@@ -60,6 +60,14 @@ Requires Node 20.12 or newer. There's no build step: the browser loads ES module
   - WebGL 2 only promises 256 texture-array layers (many phones), and desktops usually allow 2048. Both texture arrays respect the limit: covers in `vinylRecords.js` and shelf names through `labelLayers()` in `bookshelfGenerator.js` (layer 0 blank; shelves past the limit get a plain header).
   - YouTube reports BUFFERING (not paused, at 0:00) before PLAYING, and `seekTo` can't work until it plays. So `YouTubePlayback` keeps a seek asked for before the video starts (`#pendingSeekMs`) and does it on the first PLAYING. Without that, a latecomer's line-up seek was dropped and never retried. Demo rooms are silent, so browser checks in them never showed it.
   - Chrome's back/forward cache keeps a left page's WebSocket open, so `SharedRoom` suspends the client on `pagehide` and resumes on `pageshow` when `persisted`.
+- **Phone layout (2026-12-01):**
+  - One media query, `(max-width: 640px), (max-height: 500px) and (orientation: landscape)`, defines the phone layout in `styles.css`. `PHONE_LAYOUT` in `public/js/ui/layout.js` must match it.
+  - Panels are placed with variables: `--inset-*` (the edge gap plus `env(safe-area-inset-*)`), `--top-clear` (below the top bar), `--vh` (`100dvh` where supported). The song panel fills `--sheet-top` to `--sheet-bottom`, which the `has-tv` / `has-now-playing` body classes set. Change those variables, not fixed pixel offsets, or panels will run under the TV.
+  - On phones the song panel joins the top of the player bar as one sheet. Upright, the TV is full width at the top. Sideways, the TV is at the top right and the sheet at the left (`--sheet-width`).
+  - The ⋯ menu (`ui/topMenu.js`) holds `#source-toggle`, `#room-button` and `#sign-out` inside `#top-menu`, which is `display: contents` on larger screens so they sit in the bar as before. While it's open upright, it sets `--top-menu-push` so the TV moves down rather than being covered. On short screens the moved TV then covers part of the player bar for as long as the menu is open, which is acceptable. Covering the TV isn't.
+  - **Touch controls (user's request):** one finger looks around in the upper half of the room view and walks in the lower half. Mouse rules are unchanged. `WalkControls` gives each press a `role` ('walk', 'look' or null) when it starts. `setTouchSplit(fn)` sets the line. `main.js` passes `currentRoomMiddle` (`ui/layout.js`), the middle of the room left visible between panels at least 60% of the screen wide (the upright TV, sheet and player bar), which falls back to the screen's middle under 80px. The screen's middle alone would leave about 30px for looking on an upright phone with the TV up. Touch walking ignores the eye-level rule, so looking up never leaves the lower half dead. Touch looking uses 0.0045 rad/px (mouse 0.0032). Tested in `tests/touchControls.test.js`, which drives the real `WalkControls` with a fake canvas.
+  - `scene/deviceProfile.js` `isTouchFirst()` (`pointer: coarse`) lowers the shadow map to 2048 and the pixel ratio to 1.5.
+  - Checked in headless Chrome with `Emulation.setDeviceMetricsOverride` + `setTouchEmulationEnabled` at 375×548, 375×667, 667×375, 844×390 and 1280×800. The script forces the TV, song panel and player bar on and measures overlaps (`mobile-check.mjs` in that session's scratchpad). Touch emulation stays on for later runs on the same page, so check desktop in a separate run.
 - **Join timeout is 30 s:** a busy page, such as SwiftShader building the room, can delay a socket's `open` event by 20 s or more after the server accepts it.
 - **Browser checks:** headless Chrome (`--headless=new --use-angle=swiftshader --enable-unsafe-swiftshader`) with its own `--user-data-dir` in the scratchpad renders the WebGL room. Await every CDP call (an un-awaited `Page.navigate` looked like a bug). Synthetic wheel input to a background tab can stall.
 - **Debugging YouTube playback:** a headless Chrome driven over the DevTools protocol (Node's built-in `WebSocket`) can embed the IFrame API on the app's page and log state and error codes for given video IDs. This is how the error-150 cause was found.
@@ -135,6 +143,10 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-12-01, touch look and walk:** One finger now looks around in the upper half of the visible room and walks in the lower half (see Phone layout). New tests were checked against the old controls: the 3 about the change failed, and the 3 about unchanged behaviour passed. A headless Chrome run with real touch events turned, tilted and walked as expected (`touch-check.mjs` in that session's scratchpad). Tests: 284 passing.
+
+- **2026-12-01, mobile layout:** Added the phone layout (see Decisions and lessons): combined song and player sheet, `dvh` and safe areas, the ⋯ menu, 44px touch targets, and lighter shadows and pixel ratio on touch devices. On desktop, the song panel now starts below the top bar instead of covering Sign out. Not yet tried on a real phone. Still to do from the same review: a touch version of the control hint, tap-the-floor-to-walk, and checking whether iOS blocks YouTube songs that start without a tap (next song, Play for all). Tests: 278 passing.
 
 - **2026-12-01, cloudflared fallback:** `npm run share` said cloudflared wasn't installed when it was, because the VS Code terminal had an old PATH. Added `findCloudflared()` (see stage 4) and tests. Tests: 278 passing.
 
