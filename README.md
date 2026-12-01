@@ -74,9 +74,10 @@ People can walk around the same room together: yours, or the demo room.
 
 ### Playing together
 
-- **Staying together:** once the song starts on your computer, it moves to where everyone else is if it's more than 2 seconds off. That covers YouTube taking a moment to find and load the video. Resuming lines everyone up again in the same way.
+- **Staying together:** once the song starts on your computer, it moves to where everyone else is if it's more than 2 seconds off. That covers YouTube taking a moment to find and load the video: YouTube can't jump ahead while the video is still loading, so the move happens as soon as it starts playing. Resuming lines everyone up again in the same way.
 - **Joining late:** anyone who joins while a shared song is playing starts it at the point the others have reached. Their browser checks the server's clock a few times in the first minute and moves the song if it started in the wrong place, which can happen when a slow connection makes the room take a while to load. If it's paused, they're told so, and it starts for them when someone resumes it.
 - **Your own controls still work.** The plain pause button, skipping, seeking and volume only change what you hear, and the room doesn't undo them. If you pick another song yourself, you stop following the room until the next **Play for all** or **Resume for all**, which bring you back in. When the shared song ends, each person carries on through that shelf on their own player.
+- **Losing the connection:** the room reconnects by itself, and you keep listening along. The **for all** buttons are hidden until you're back. If someone paused, resumed or changed the shared song while you were away, you catch up when you reconnect.
 - **Two people pressing at once:** only the first press counts, so the song isn't paused and then immediately resumed.
 - **Spotify and YouTube can differ slightly.** A video's intro or edit can be a few seconds different from the Spotify recording, so the two can't line up exactly.
 - **Limits:** each person can play, pause or resume for everyone at most once a second. Local files can't be played for everyone. A guest who can't hear anything, such as on a server with no YouTube key, can still pick songs for the others.
@@ -85,7 +86,7 @@ People can walk around the same room together: yours, or the demo room.
 - **What guests hear:** songs they play come from YouTube on the TV, if the server has a YouTube key, because your Spotify can't play for them. Their searches count toward the same daily YouTube limit. Without a key, guests can look around but not play.
 - **Checks on the shared library:** the server rebuilds it from known fields only, limits its size, and keeps only cover images from Spotify's own image servers, so a room can't make guests' browsers load other sites.
 - **Rooms:** codes are 6 random characters, without look-alikes such as 0 and O. A room holds up to 12 people. It closes 10 minutes after the last person leaves, so a reload rejoins it. A host who reloads stays the host.
-- **What's shared live:** each player's chosen name, where they stand, and the song shared with everyone: whether it's playing or paused, and where. A song is sent as its shelf, its place on the shelf and its Spotify ID, which every player already has.
+- **What's shared live:** each player's chosen name, where they stand, and the song shared with everyone: whether it's playing or paused, and where. A song is sent as its playlist, its place in that playlist and its Spotify ID, which every player already has. Its place counts across all of a long playlist's shelves, so the same song on two of them is never mixed up.
 
 ## Inviting friends on other computers
 
@@ -189,7 +190,11 @@ There's no build step: the browser loads ES modules directly, and the server exp
 
 The browser never sees the client secret or the refresh token. The server runs the Authorization Code flow, keeps the refresh token in an `HttpOnly` cookie, and hands the browser short-lived access tokens from `/auth/token`, held in memory only. The Web Playback SDK requires those tokens client-side. For a public deployment, use an HTTPS redirect URI, which also turns on `Secure` cookies.
 
+Signing out only works from the room's own pages, so another site can't sign you out. Browsers send cookies set on `localhost` to every port, so other apps you run locally can leave cookies here too. A cookie of theirs that the server can't read is ignored rather than breaking sign-in.
+
 Pages are served with `Referrer-Policy: strict-origin-when-cross-origin`, because YouTube's embedded player refuses to play without a Referer naming the site. Other sites receive only the origin, never a full URL. For a public deployment, note that anyone who can reach the server can use `/youtube/match`, and so spend the day's search quota.
+
+If one of the app's files can't be read, for example because another program has it locked, the server answers that request with "not found" and keeps running.
 
 ### Performance
 
@@ -211,4 +216,4 @@ The room is designed so that cost grows slowly with library size:
 npm test
 ```
 
-These cover shelf planning and layout, shelf geometry and softened boxes, walking and collisions, picking, Spotify response handling and retries, library error messages, player position and seeking, YouTube matching, quota errors and the match cache with YouTube mocked, the YouTube player and switching between services, the OAuth routes and the handover to `localhost` with Spotify mocked, stray cookies from other apps on `localhost`, refusing sign-out from other sites, static file safety and files that can't be read, and shared rooms: checking shared libraries, host keys, joining, moving, leaving, playing, pausing and resuming songs for everyone and catching up, refusing bad messages, other sites and floods over a real socket, and the browser's reconnecting (which keeps following the shared song) and smoothing, and sharing: what tunnel visitors may and may not do, their rate limits, and starting the tunnel with cloudflared faked. No credentials or network access are needed.
+These cover shelf planning and layout, shelf geometry and softened boxes, walking and collisions, picking, Spotify response handling and retries, library error messages, player position and seeking, YouTube matching, lining a shared song up on YouTube once its video starts, quota errors and the match cache with YouTube mocked, the YouTube player and switching between services, the OAuth routes and the handover to `localhost` with Spotify mocked, stray cookies from other apps on `localhost`, refusing sign-out from other sites, static file safety and files that can't be read, and shared rooms: checking shared libraries, host keys, joining, moving, leaving, playing, pausing and resuming songs for everyone and catching up, refusing bad messages, other sites and floods over a real socket, the browser's reconnecting and smoothing, and the page's side of a room with a fake page: following the shared song through a dropped connection, and leaving for good, and sharing: what tunnel visitors may and may not do, their rate limits, and starting the tunnel with cloudflared faked. No credentials or network access are needed.
