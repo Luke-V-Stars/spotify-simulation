@@ -199,6 +199,70 @@ button:disabled {
   text-shadow: 0 1px 4px #000;
 }
 
+/*
+ * Touch hint: labels either side of the line dividing looking from walking, which
+ * js/ui/touchHint.js keeps in --hint-split. Touches pass through it to the room.
+ */
+
+.touch-hint {
+  --hint-split: 50vh;
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 0.4s;
+}
+
+.touch-hint.leaving {
+  opacity: 0;
+}
+
+.touch-hint-split {
+  position: absolute;
+  top: var(--hint-split);
+  left: var(--inset-left);
+  right: var(--inset-right);
+  border-top: 1px dashed rgba(244, 207, 146, 0.5);
+}
+
+.touch-hint-label {
+  position: absolute;
+  left: 50%;
+  margin: 0;
+  padding: 8px 16px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 14px;
+  white-space: nowrap;
+  transition: opacity 0.3s;
+}
+
+.touch-hint-look {
+  bottom: calc(100% - var(--hint-split) + 12px);
+}
+
+.touch-hint-walk {
+  top: calc(var(--hint-split) + 12px);
+}
+
+.touch-hint-tap {
+  top: calc(var(--hint-split) + 60px);
+  padding: 4px 12px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+/* A gesture already tried fades back, with a tick. */
+.touch-hint-label.done {
+  opacity: 0.45;
+}
+
+.touch-hint-label.done::before {
+  content: "✓ ";
+  color: var(--gold-strong);
+}
+
 /* Playlist drawer */
 
 .drawer {

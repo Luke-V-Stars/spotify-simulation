@@ -20,6 +20,14 @@
   <body>
     <main id="scene-root" aria-label="3D listening room"></main>
 
+    <!-- Touch screens only. Before every panel, so all of them, the TV included, are drawn over it. -->
+    <div id="touch-hint" class="touch-hint" role="note" hidden>
+      <div class="touch-hint-split"></div>
+      <p id="touch-hint-look" class="touch-hint-label touch-hint-look">Drag here to look around</p>
+      <p id="touch-hint-walk" class="touch-hint-label touch-hint-walk">Drag here to walk</p>
+      <p id="touch-hint-tap" class="touch-hint-label touch-hint-tap">Tap a record to see the song</p>
+    </div>
+
     <header id="top-bar" class="top-bar" hidden>
       <button id="shelves-toggle" class="pill-button" type="button" aria-expanded="false" aria-controls="shelf-drawer">
         Shelves

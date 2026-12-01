@@ -19,6 +19,7 @@ function fakeElement() {
     src: '',
     alt: '',
     classList: { add() {}, remove() {}, toggle() {} },
+    style: { setProperty() {} },
     setAttribute() {},
     removeAttribute() {},
     showModal() {
@@ -72,6 +73,7 @@ export function installFakePage({ localStorage = {} } = {}) {
   };
   globalThis.window = {
     addEventListener() {},
+    removeEventListener() {},
     history: { replaceState() {} },
     localStorage: fakeStorage(localStorage),
     sessionStorage: fakeStorage(),

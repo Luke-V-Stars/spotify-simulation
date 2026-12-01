@@ -21,6 +21,8 @@ const WALK_METRES_PER_PIXEL = 0.006;
 const LOOK_RADIANS_PER_PIXEL = 0.0032;
 // Phone screens are narrow, so a finger turns further per pixel: a swipe across one is about 90°.
 const TOUCH_LOOK_RADIANS_PER_PIXEL = 0.0045;
+// How far a finger must travel before its drag counts as looking or walking, rather than a tap.
+const TOUCH_GESTURE_PX = 12;
 const SCROLL_METRES_PER_UNIT = 0.0025;
 const PINCH_METRES_PER_PIXEL = 0.01;
 const SCREEN_BOTTOM = -1;
@@ -55,6 +57,8 @@ export class WalkControls {
     const { top, height } = this.#element.getBoundingClientRect();
     return top + height / 2;
   };
+  /** @type {(kind: 'look'|'walk') => void} */
+  #onTouchGesture = () => {};
 
   /** @param {THREE.PerspectiveCamera} camera @param {HTMLElement} element */
   constructor(camera, element) {
@@ -67,6 +71,9 @@ export class WalkControls {
       this.#pointers.set(event.pointerId, {
         x: event.clientX,
         y: event.clientY,
+        startX: event.clientX,
+        startY: event.clientY,
+        reported: false, // whether onTouchGesture has heard about this drag
         // Decided once per press, so a drag doesn't change what it does when it crosses the
         // horizon or the touch split line.
         role: this.#roleOfPress(event),
@@ -103,6 +110,15 @@ export class WalkControls {
    */
   setTouchSplit(getSplitY) {
     this.#touchSplitY = getSplitY;
+  }
+
+  /**
+   * Hears once per touch drag what it did, as soon as it has gone far enough not to be a tap.
+   * A two-finger drag counts as looking.
+   * @param {(kind: 'look'|'walk') => void} callback
+   */
+  onTouchGesture(callback) {
+    this.#onTouchGesture = callback;
   }
 
   /** Puts the viewer somewhere instantly. */
@@ -185,8 +201,10 @@ export class WalkControls {
         this.#lookBy(dx, dy, LOOK_RADIANS_PER_PIXEL);
       } else if (!isMouse && pointer.role === 'look') {
         this.#lookBy(dx, dy, TOUCH_LOOK_RADIANS_PER_PIXEL);
+        this.#reportTouchGesture(pointer, event, 'look');
       } else if (pointer.role === 'walk' && (!isMouse || event.buttons & LEFT_BUTTON)) {
         this.#walkBy(-dx * WALK_METRES_PER_PIXEL, dy * WALK_METRES_PER_PIXEL);
+        if (!isMouse) this.#reportTouchGesture(pointer, event, 'walk');
       }
     }
     pointer.x = event.clientX;
@@ -201,7 +219,15 @@ export class WalkControls {
     const spreadAfter = Math.hypot(event.clientX - other.x, event.clientY - other.y);
     // Only one finger moved in this event, so half its movement is the pair's movement.
     this.#lookBy((event.clientX - pointer.x) / 2, (event.clientY - pointer.y) / 2, TOUCH_LOOK_RADIANS_PER_PIXEL);
+    this.#reportTouchGesture(pointer, event, 'look');
     if (this.#canSeeBelowEyeLevel()) this.#walkBy(0, (spreadAfter - spreadBefore) * PINCH_METRES_PER_PIXEL);
+  }
+
+  #reportTouchGesture(pointer, event, kind) {
+    if (pointer.reported) return;
+    if (Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < TOUCH_GESTURE_PX) return;
+    pointer.reported = true;
+    this.#onTouchGesture(kind);
   }
 
   /** @param {number} right metres to the viewer's right @param {number} forward metres ahead */

@@ -98,6 +98,27 @@ test('the mouse keeps its own rules: left-drag walks only from below eye level, 
   assert.deepEqual(outcome(right, before), { looked: true, walked: false });
 });
 
+test('each touch drag reports once whether it looked or walked, but taps and the mouse report nothing', () => {
+  const setup = setUp();
+  const heard = [];
+  setup.controls.onTouchGesture((kind) => heard.push(kind));
+
+  drag(setup, 100);
+  drag(setup, 450);
+  drag(setup, 450, { pointerType: 'mouse' });
+  assert.deepEqual(heard, ['look', 'walk']);
+
+  // A tap that wobbles a few pixels, then a long drag in several moves.
+  const touch = (x, y) => ({ pointerId: 2, pointerType: 'touch', buttons: 1, button: 0, clientX: x, clientY: y });
+  setup.canvas.fire('pointerdown', touch(200, 100));
+  setup.canvas.fire('pointermove', touch(205, 104));
+  setup.canvas.fire('pointerup', touch(205, 104));
+  setup.canvas.fire('pointerdown', touch(200, 100));
+  for (let x = 220; x <= 300; x += 20) setup.canvas.fire('pointermove', touch(x, 100));
+  setup.canvas.fire('pointerup', touch(300, 100));
+  assert.deepEqual(heard, ['look', 'walk', 'look']);
+});
+
 test('the split is the middle of the room left visible between wide panels', () => {
   // Nothing covering: the screen's middle.
   assert.equal(visibleRoomMiddle([], 375, 667), 333.5);

@@ -130,6 +130,8 @@ How it works:
 
 On touch screens, the room view is the part of the screen the room shows in. On an upright phone that's between the TV and the player bar, so the split falls at the middle of that gap rather than the middle of the screen. Where a drag starts decides what it does, so a drag that wanders across the middle carries on as it began. A finger in the lower half walks even while you're looking up.
 
+On a touch screen, labels show where to drag: **Drag here to look around** above a dashed line at the split, **Drag here to walk** below it, and **Tap a record to see the song**. Each label dims with a tick once you've tried it. When you've both looked and walked, the labels fade and don't come back in that browser. If you ignore them, they fade after 25 seconds and return on your next visit. Touches pass through them to the room, and every panel, the TV included, is drawn over them. With a mouse, the hint in the top bar describes the mouse controls instead.
+
 ### Player bar
 
 Once a song is playing, a bar along the bottom of the screen shows its cover, title and artist, with:

@@ -14,6 +14,7 @@ import { fetchRoom } from './multiplayer/roomClient.js';
 import { hostedRoom, roomCodeFrom, SharedRoom } from './multiplayer/sharedRoom.js';
 import { PlaybackSwitch } from './playback/playbackSwitch.js';
 import { UnavailablePlayback } from './playback/unavailablePlayback.js';
+import { isTouchFirst } from './scene/deviceProfile.js';
 import { buildRoom } from './scene/room.js';
 import { buildRoomTv } from './scene/roomTv.js';
 import { SceneManager } from './scene/sceneManager.js';
@@ -28,6 +29,7 @@ import { SongPanel } from './ui/songPanel.js';
 import { savedSource, SourceToggle } from './ui/sourceToggle.js';
 import { showToast } from './ui/toast.js';
 import { TopMenu } from './ui/topMenu.js';
+import { TouchHint } from './ui/touchHint.js';
 import { TvPanel } from './ui/tvPanel.js';
 import { WelcomeOverlay } from './ui/welcomeOverlay.js';
 import { PlayingGlow } from './vinyl/playingGlow.js';
@@ -226,12 +228,17 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
 
   const focusShelf = (shelf) => sceneManager.focusOn(shelfFocusView(shelf));
 
+  // Touch screens get labels showing where one finger looks and where it walks. The mouse's are in the top bar.
+  const touchHint = isTouchFirst() ? new TouchHint({ splitY: currentRoomMiddle }) : null;
+  if (touchHint) sceneManager.controls.onTouchGesture((kind) => touchHint.tried(kind));
+
   new SongInteractions({
     sceneManager,
     shelves,
     plaques,
     vinyl,
     onRecordClick: (record) => {
+      touchHint?.tried('tap');
       songPanel.open(record);
       vinyl.setSelected(record.instanceId);
       refreshPanelState();
@@ -247,6 +254,7 @@ function openRoom(sceneManager, playlists, playback, { badge, signOutLabel, draw
 
   playback.start();
   welcome.hide();
+  touchHint?.show();
 
   /** @type {import('./multiplayer/sharedRoom.js').RoomMusic} */
   const music = {
