@@ -92,7 +92,7 @@ People can walk around the same room together: yours, or the demo room.
 
 The room runs on your computer. `npm run share` gives it a temporary public address through a free [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/), so friends anywhere can join. You don't need a Cloudflare account or a domain.
 
-**One-time setup:** install cloudflared. On Windows, run this, then open a new terminal:
+**One-time setup:** install cloudflared. On Windows, run this. If a terminal you opened before installing doesn't have cloudflared on its PATH yet, `npm run share` still finds it in the folder winget installed it to:
 
 ```sh
 winget install --id Cloudflare.cloudflared

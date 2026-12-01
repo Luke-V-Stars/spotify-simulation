@@ -8,7 +8,7 @@ import { loadConfig, readPublicOrigin } from '../server/config.js';
 import { ROOM_SOCKET_PATH } from '../server/multiplayer.js';
 import { createRateLimiter, isAllowedOrigin, isRemote } from '../server/remote.js';
 import { MatchCache } from '../server/youtubeMatches.js';
-import { INSTALL_HELP, startTunnel } from '../server/tunnel.js';
+import { INSTALL_HELP, findCloudflared, startTunnel } from '../server/tunnel.js';
 
 // --- Settings -----------------------------------------------------------------------------
 
@@ -228,6 +228,7 @@ function tunnelWith(fake) {
     port: 8888,
     onUrl: (url) => urls.push(url),
     onClose: (message) => closes.push(message),
+    command: 'cloudflared',
     spawnImpl: fake.spawnImpl,
     setTimer: (callback, ms) => timers.push({ callback, ms }),
   });
@@ -269,6 +270,64 @@ test('without cloudflared, the message says how to install it', () => {
   fake.child.emit('exit', null);
   assert.deepEqual(closes, [`cloudflared isn't installed. ${INSTALL_HELP}`], 'reported once');
   assert.match(INSTALL_HELP, /winget install --id Cloudflare\.cloudflared/);
+});
+
+test('the tunnel runs whatever cloudflared it was given', () => {
+  const fake = fakeCloudflared();
+  startTunnel({
+    port: 8888,
+    onUrl: () => {},
+    onClose: () => {},
+    command: 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+    spawnImpl: fake.spawnImpl,
+    setTimer: () => {},
+  });
+  assert.equal(fake.calls[0].command, 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe');
+});
+
+/** A Windows computer whose disk holds only these files (compared ignoring case, as Windows does). */
+function windowsWith(files, path = 'C:\\Windows\\system32;C:\\Program Files\\nodejs\\') {
+  const disk = new Set(files.map((file) => file.toLowerCase()));
+  return {
+    platform: 'win32',
+    env: {
+      Path: path,
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      LOCALAPPDATA: 'C:\\Users\\someone\\AppData\\Local',
+    },
+    exists: (file) => disk.has(file.toLowerCase()),
+  };
+}
+
+test('cloudflared on PATH is run by name', () => {
+  const computer = windowsWith(
+    ['C:\\Tools\\cloudflared.exe', 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe'],
+    'C:\\Windows;"C:\\Tools"',
+  );
+  assert.equal(findCloudflared(computer), 'cloudflared', 'PATH wins over the usual places');
+  assert.equal(findCloudflared({ platform: 'linux', env: {}, exists: () => false }), 'cloudflared', 'only Windows looks further');
+});
+
+test('a terminal opened before cloudflared was installed still finds it where winget put it', () => {
+  // The installer's folder, which an older terminal's PATH doesn't have yet.
+  assert.equal(
+    findCloudflared(windowsWith(['C:\\Program Files (x86)\\cloudflared\\cloudflared.exe'])),
+    'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+  );
+  assert.equal(
+    findCloudflared(windowsWith(['C:\\Program Files\\cloudflared\\cloudflared.exe'])),
+    'C:\\Program Files\\cloudflared\\cloudflared.exe',
+  );
+  // winget's own links folder, used for portable installs.
+  assert.equal(
+    findCloudflared(windowsWith(['C:\\Users\\someone\\AppData\\Local\\Microsoft\\WinGet\\Links\\cloudflared.exe'])),
+    'C:\\Users\\someone\\AppData\\Local\\Microsoft\\WinGet\\Links\\cloudflared.exe',
+  );
+});
+
+test('when cloudflared is nowhere, its name is run so the install help shows', () => {
+  assert.equal(findCloudflared(windowsWith([])), 'cloudflared');
 });
 
 test('stopping the tunnel ends cloudflared quietly', () => {

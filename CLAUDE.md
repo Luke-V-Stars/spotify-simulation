@@ -109,7 +109,7 @@ The plan had four stages. All four are built and were tested through a real Clou
 4. **Put it online (done: `npm run share`):**
    - **The user's choice (2026-11-30):** host on their own PC with a Cloudflare **quick tunnel**, not Render, Fly.io or a bought domain. It's free and needs no account or domain. The `*.trycloudflare.com` address changes on every run.
    - **Sign-in stays local.** The host uses `http://localhost:8888` and signs in through 127.0.0.1 as before, so the Spotify dashboard needs no change. Only guests use the tunnel.
-   - `server/tunnel.js` spawns `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:PORT`. It's 127.0.0.1 because the server binds IPv4 only. It reads the URL from the log and announces it after "Registered tunnel connection", or after 20 s regardless. `index.js --share` then sets `config.publicOrigin` at runtime, which is why config stays mutable and consumers read it per request. ENOENT prints the winget install command.
+   - `server/tunnel.js` spawns `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:PORT`. It's 127.0.0.1 because the server binds IPv4 only. It reads the URL from the log and announces it after "Registered tunnel connection", or after 20 s regardless. `index.js --share` then sets `config.publicOrigin` at runtime, which is why config stays mutable and consumers read it per request. ENOENT prints the winget install command. On Windows, `findCloudflared()` runs it by name when it's on PATH, and otherwise uses `Program Files (x86)\cloudflared`, `Program Files\cloudflared` or `%LOCALAPPDATA%\Microsoft\WinGet\Links`. That's because VS Code's terminals keep the PATH from when VS Code started, so even a new terminal tab missed a fresh install.
    - **Tunnel visitors** are detected by the `CF-Connecting-IP` header, or by Host matching `publicOrigin`, and only when `config.isLocal` (`server/remote.js`).
      - They can't use `/auth/*` except `status` (`login` redirects to `/?auth_error=remote_sign_in`, everything else is 403).
      - They can't upload a library.
@@ -135,6 +135,8 @@ Limits: 12 players a room, 200 rooms, 1 KB messages, 30 messages a second (more 
 ## Session log
 
 Newest first. Add a line or two for each session that changes something.
+
+- **2026-12-01, cloudflared fallback:** `npm run share` said cloudflared wasn't installed when it was, because the VS Code terminal had an old PATH. Added `findCloudflared()` (see stage 4) and tests. Tests: 278 passing.
 
 - **2026-12-01, second bug sweep:**
   - Fixed: the shared library dropped malformed songs, shifting guests' layout (now stand-ins, see stage 2); shelf names ignored the GPU's texture-layer limit; demo songs never ended (`DemoPlayback` now plays on and stops at the playlist's end, with injectable `now`/`setTimer`/`clearTimer`); `SpotifyPlayback` failed at once after `not_ready` instead of waiting for `ready` again (`#waitForDevice`, injectable `loadSdk`); Escape in the name dialog also closed the song panel.
