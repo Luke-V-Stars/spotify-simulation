@@ -84,11 +84,16 @@ export class TvPanel {
    * @param {string} status a line under the screen: what's being found, or what's playing
    */
   show(status) {
-    this.#status.textContent = status;
-    this.#status.title = status;
+    this.setStatus(status);
     this.#needed = true;
     this.#tucked = false;
     this.#render();
+  }
+
+  /** Changes the line under the screen without bringing a tucked TV back. */
+  setStatus(status) {
+    this.#status.textContent = status;
+    this.#status.title = status;
   }
 
   /** Brings back a tucked TV, as something is about to play. */

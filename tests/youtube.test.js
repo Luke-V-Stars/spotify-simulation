@@ -238,6 +238,7 @@ function youtubeHarness(videosBySong = {}, { tuckable = false } = {}) {
     time: 0,
     duration: 0,
     loadVideoById: (id) => calls.push(['load', id]),
+    cueVideoById: (id) => calls.push(['cue', id]),
     playVideo: () => calls.push(['play']),
     pauseVideo: () => calls.push(['pause']),
     stopVideo: () => calls.push(['stop']),
@@ -254,6 +255,7 @@ function youtubeHarness(videosBySong = {}, { tuckable = false } = {}) {
       tv.isTucked = false;
     };
     tv.reveal = () => (tv.isTucked = false);
+    tv.setStatus = (status) => (tv.shown = status);
     tv.onTuck = (callback) => (tv.tuck = () => ((tv.isTucked = true), callback()));
     tv.onUntuck = (callback) => (tv.untuck = () => ((tv.isTucked = false), callback()));
   }
@@ -497,6 +499,22 @@ test('a new song, chosen or played on, brings a hidden TV back', async () => {
   await h.playback.next();
   assert.equal(h.tv.isTucked, false);
   assert.match(h.tv.shown, /^YouTube: Song 2/);
+});
+
+test('hiding the TV while a song is being found gets it ready without playing, and Show TV starts it', async () => {
+  const h = youtubeHarness({}, { tuckable: true });
+  const playlist = { uri: 'spotify:playlist:p', tracks: [song(1), song(2)] };
+  const playing = h.playback.playTrack(playlist.tracks[0], playlist, playlist.tracks);
+  h.tv.tuck(); // while "Finding…" shows, before the search answers
+  await playing;
+
+  assert.deepEqual(h.loads(), [], 'not loaded to play out of sight');
+  assert.deepEqual(h.calls.filter(([name]) => name === 'cue'), [['cue', 'video-spotify:track:1']]);
+  assert.equal(h.tv.isTucked, true, 'the TV stays hidden');
+  assert.match(h.tv.shown, /^YouTube: Song 1/, 'the line under it still says what will play');
+
+  h.tv.untuck();
+  assert.equal(played(h), 1);
 });
 
 test('a late start from the player while the TV is hidden is paused again', async () => {

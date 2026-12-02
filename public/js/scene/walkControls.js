@@ -106,7 +106,8 @@ export class WalkControls {
   /**
    * Sets where one finger stops looking and starts walking. Without this it's the middle of the
    * canvas, but on a phone panels cover much of it, so the caller can split the part still visible.
-   * @param {() => number} getSplitY returns a client y coordinate, read at each press
+   * @param {(clientX: number) => number} getSplitY given the press's x, returns a client y
+   *   coordinate, read at each press
    */
   setTouchSplit(getSplitY) {
     this.#touchSplitY = getSplitY;
@@ -174,7 +175,7 @@ export class WalkControls {
   #roleOfPress(event) {
     if (event.pointerType === 'mouse') return this.#isPressBelowEyeLevel(event.clientY) ? 'walk' : null;
     // Fingers walk anywhere in the lower part, even when looking up past the floor, so it never goes dead.
-    return event.clientY < this.#touchSplitY() ? 'look' : 'walk';
+    return event.clientY < this.#touchSplitY(event.clientX) ? 'look' : 'walk';
   }
 
   #isPressBelowEyeLevel(clientY) {

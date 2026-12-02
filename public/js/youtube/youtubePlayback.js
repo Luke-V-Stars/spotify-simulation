@@ -68,6 +68,7 @@ export class YouTubePlayback {
    * @param {() => void} options.tv.hide puts it away for good, when nothing plays from YouTube
    * @param {() => void} [options.tv.reveal] brings back a TV the user tucked away
    * @param {boolean} [options.tv.isTucked] whether the user has tucked it away
+   * @param {(status: string) => void} [options.tv.setStatus] changes the status line, leaving a tucked TV tucked
    * @param {(callback: () => void) => void} [options.tv.onTuck] hears the user tuck it away
    * @param {(callback: () => void) => void} [options.tv.onUntuck] hears the user bring it back
    * @param {typeof findVideosOnServer} [options.findVideos]
@@ -196,7 +197,16 @@ export class YouTubePlayback {
 
   #loadVideo() {
     const video = this.#videos[this.#videoIndex];
-    this.#tv.show(`YouTube: ${video.title}${video.channel ? ` · ${video.channel}` : ''}`);
+    const status = `YouTube: ${video.title}${video.channel ? ` · ${video.channel}` : ''}`;
+    if (this.#tv.isTucked) {
+      // Hidden while the song was being found. It's made ready without playing, since it can't
+      // play out of sight, and starts when the TV comes back, as it was on its way to playing.
+      this.#tv.setStatus(status);
+      this.#resumeOnReturn = true;
+      this.#player.cueVideoById(video.id);
+      return;
+    }
+    this.#tv.show(status);
     this.#player.loadVideoById(video.id);
   }
 

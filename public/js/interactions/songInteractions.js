@@ -17,7 +17,10 @@ export class SongInteractions {
   #onShelfClick;
   #canvas;
   #pointer = null; // latest mouse position awaiting a pick
-  #pressedAt = null;
+  /** Where each pointer still down was pressed, by pointerId. */
+  #presses = new Map();
+  /** Whether more than one finger has been down since the screen was last clear: a pinch or two-finger look, not a tap. */
+  #multiTouch = false;
   #hoveredId = -1;
 
   /**
@@ -41,10 +44,12 @@ export class SongInteractions {
     this.#canvas.addEventListener('pointermove', (event) => this.#handleMove(event));
     this.#canvas.addEventListener('pointerleave', () => this.#setHover(-1));
     this.#canvas.addEventListener('pointerdown', (event) => {
-      this.#pressedAt = { x: event.clientX, y: event.clientY };
+      this.#presses.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (this.#presses.size > 1) this.#multiTouch = true;
       this.#setHover(-1);
     });
     this.#canvas.addEventListener('pointerup', (event) => this.#handleRelease(event));
+    this.#canvas.addEventListener('pointercancel', (event) => this.#endPress(event));
 
     // Picking at most once per frame keeps fast mouse movement cheap.
     sceneManager.onFrame(() => this.#processPointer());
@@ -82,10 +87,20 @@ export class SongInteractions {
     this.#scene.invalidate();
   }
 
+  /** Forgets a pointer's press. Returns where it was pressed, and whether it was part of a multi-finger gesture. */
+  #endPress(event) {
+    const pressedAt = this.#presses.get(event.pointerId) ?? null;
+    this.#presses.delete(event.pointerId);
+    const multiTouch = this.#multiTouch;
+    if (this.#presses.size === 0) this.#multiTouch = false;
+    return { pressedAt, multiTouch };
+  }
+
   #handleRelease(event) {
-    const pressedAt = this.#pressedAt;
-    this.#pressedAt = null;
-    if (!pressedAt || event.button !== 0) return;
+    // Each pointer is measured from its own press. A finger held still in a pinch isn't a tap,
+    // nor is anything else lifted before the screen is clear again.
+    const { pressedAt, multiTouch } = this.#endPress(event);
+    if (!pressedAt || multiTouch || event.button !== 0) return;
     const moved = Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y);
     if (moved > CLICK_TOLERANCE_PX) return;
 

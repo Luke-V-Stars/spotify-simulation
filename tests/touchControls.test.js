@@ -119,15 +119,38 @@ test('each touch drag reports once whether it looked or walked, but taps and the
   assert.deepEqual(heard, ['look', 'walk', 'look']);
 });
 
-test('the split is the middle of the room left visible between wide panels', () => {
+test('the split is the middle of the room visible above and below the finger, between panels', () => {
   // Nothing covering: the screen's middle.
-  assert.equal(visibleRoomMiddle([], 375, 667), 333.5);
+  assert.equal(visibleRoomMiddle([], 187, 667), 333.5);
   // An upright phone, as measured in Chrome: the TV across the top, the player bar across the bottom.
-  const tv = { top: 64, bottom: 302, width: 355 };
-  const playerBar = { top: 569, bottom: 657, width: 355 };
-  assert.equal(visibleRoomMiddle([tv, playerBar], 375, 667), 435.5);
-  // Sideways, the TV and the sheet only cover part of the width, so the room shows beside them.
-  assert.equal(visibleRoomMiddle([{ top: 10, bottom: 248, width: 374 }, { top: 292, bottom: 380, width: 440 }], 844, 390), 195);
+  const tv = { left: 10, right: 365, top: 64, bottom: 326 };
+  const playerBar = { left: 10, right: 365, top: 569, bottom: 657 };
+  assert.equal(visibleRoomMiddle([tv, playerBar], 187, 667), 447.5);
   // A song open as well leaves a sliver too thin to split, so the screen's middle is used.
-  assert.equal(visibleRoomMiddle([tv, { top: 312, bottom: 569, width: 355 }, playerBar], 375, 667), 333.5);
+  const songSheet = { left: 10, right: 365, top: 336, bottom: 569 };
+  assert.equal(visibleRoomMiddle([tv, songSheet, playerBar], 187, 667), 333.5);
+
+  // The TV made smaller sits at the right. Under it, the room under it is split; beside it, the whole height is open.
+  const smallTv = { left: 147, right: 365, top: 64, bottom: 326 };
+  assert.equal(visibleRoomMiddle([smallTv, playerBar], 250, 667), 447.5);
+  assert.equal(visibleRoomMiddle([smallTv, playerBar], 80, 667), 284.5);
+
+  // Sideways: the TV at the top right, the player bar at the bottom left.
+  const sidewaysTv = { left: 460, right: 834, top: 10, bottom: 272 };
+  const sidewaysBar = { left: 10, right: 450, top: 292, bottom: 380 };
+  assert.equal(visibleRoomMiddle([sidewaysTv, sidewaysBar], 640, 390), 331); // under the TV
+  assert.equal(visibleRoomMiddle([sidewaysTv, sidewaysBar], 200, 390), 146); // above the player bar
+});
+
+test('the split is asked for at the column where the finger lands', () => {
+  const setup = setUp();
+  const asked = [];
+  setup.controls.setTouchSplit((x) => {
+    asked.push(x);
+    return x < 200 ? 50 : 550; // say, a panel over the left half's top
+  });
+  const before = snapshot(setup);
+  drag(setup, 300); // lands at x 200: above that column's line
+  assert.deepEqual(outcome(setup, before), { looked: true, walked: false });
+  assert.deepEqual(asked, [200]);
 });
